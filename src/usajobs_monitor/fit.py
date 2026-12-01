@@ -28,7 +28,9 @@ goes for an ``openai`` server that isn't a known service or on this computer,
 since it would get your resume and key. A shared profile stays data. docs/AI.md compares the options.
 
 Every provider answers with the JSON object in ``FIT_SCHEMA``. Notes are cached
-by posting, resume and model, so a scheduled run pays only for new postings.
+by posting, resume and model, so a scheduled run pays only for new postings. An
+answer that can't be read is asked for once more, and a run keeps it in its folder
+as ``usajobs_fit_raw_<control number>.txt`` so the cause can be found.
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import os
 import re
 import socket
 import subprocess
@@ -73,6 +76,10 @@ from .tracking import FIT_LABELS, FIT_RANK
 
 FIT_NOTES_NAME = "usajobs_fit_notes.md"
 FIT_CACHE_NAME = "usajobs_fit_notes_cache.json"
+FIT_RAW_PREFIX = "usajobs_fit_raw_"
+RAW_REPLY_CHARS = 1_000_000
+# A provider answer that isn't the JSON asked for is asked for once more.
+ANSWER_ATTEMPTS = 2
 PROMPT_VERSION = 3
 CACHE_KEEP_DAYS = 45
 FIELD_CHARS = 6000
@@ -499,11 +506,38 @@ def capped_fit(fit: str, requirements: list[dict[str, str]]) -> str:
 
 
 def fit_note(result: ReviewResult, resume: str, provider: Provider, tier: str = "",
-             resume_names: list[str] | None = None) -> dict[str, Any]:
+             resume_names: list[str] | None = None, bad_answers: list[str] | None = None) -> dict[str, Any]:
+    """One posting's note. An answer ``parse_fit`` can't read is asked for once more,
+    since that has been a one-off; each such answer is added to ``bad_answers``.
+    Provider errors (timeouts, exit statuses, HTTP errors) are not asked again."""
     stable, varying = prompt_parts(result, resume, tier)
-    answer = (provider.complete_parts(SYSTEM_PROMPT, stable, varying) if isinstance(provider, AnthropicProvider)
-              else provider.complete(SYSTEM_PROMPT, stable + varying))
-    return parse_fit(answer, resume_names)
+    for attempt in range(1, ANSWER_ATTEMPTS + 1):
+        answer = (provider.complete_parts(SYSTEM_PROMPT, stable, varying) if isinstance(provider, AnthropicProvider)
+                  else provider.complete(SYSTEM_PROMPT, stable + varying))
+        try:
+            return parse_fit(answer, resume_names)
+        except FitError:
+            if bad_answers is not None:
+                bad_answers.append(answer)
+            if attempt == ANSWER_ATTEMPTS:
+                raise
+    raise AssertionError("unreachable")
+
+
+def save_bad_answers(output_dir: Path, number: str, answers: list[str]) -> None:
+    """Keep answers that couldn't be read, exactly as received, in the run folder:
+    ``usajobs_fit_raw_<number>.txt``, then ``..._2.txt``. Nothing lists, sends or
+    publishes them. Like the notes, they may quote the resume, so only you can
+    read them. A file that can't be written is skipped; the run goes on."""
+    safe = re.sub(r"[^A-Za-z0-9_-]", "_", number)[:80] or "posting"
+    for attempt, answer in enumerate(answers, 1):
+        path = output_dir / f"{FIT_RAW_PREFIX}{safe}{f'_{attempt}' if attempt > 1 else ''}.txt"
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8", errors="replace", newline="") as out:
+                out.write(str(answer)[:RAW_REPLY_CHARS])
+        except OSError:
+            pass
 
 
 def cache_key(number: str, resume: str, label: str) -> str:
@@ -562,7 +596,7 @@ def run_fit_notes(settings: Any, view: Any, output_dir: Path, today: date,
     cache = load_cache(settings.reports_dir / FIT_CACHE_NAME, today)
     notes: list[dict[str, Any]] = []
     failures: list[str] = []
-    from_cache = 0
+    from_cache = retried = 0
     for tier, result in picked:
         number = job_id(result.job)
         pick = resumes.pick(result.job)
@@ -571,9 +605,10 @@ def run_fit_notes(settings: Any, view: Any, output_dir: Path, today: date,
         if note is not None:
             from_cache += 1
         else:
+            bad_answers: list[str] = []
             try:
-                note = {**fit_note(result, pick.text, provider, tier, pick.names), "generated_on": today.isoformat(),
-                        "provider": label}
+                note = {**fit_note(result, pick.text, provider, tier, pick.names, bad_answers),
+                        "generated_on": today.isoformat(), "provider": label}
             except FitError as exc:
                 failures.append(f"{number}: {exc}")
                 if exc.fatal:
@@ -582,6 +617,10 @@ def run_fit_notes(settings: Any, view: Any, output_dir: Path, today: date,
             except Exception as exc:  # noqa: BLE001
                 failures.append(f"{number}: fit note failed ({type(exc).__name__})")
                 continue
+            finally:
+                if bad_answers:
+                    retried += 1
+                    save_bad_answers(output_dir, number, bad_answers)
             cache[key] = note
         # Picked here, so the version sent is the one used; the cached note may predate a rule.
         note = {**note, "resume_used": pick.name, "resume_reason": pick.reason} if pick.name else \
@@ -610,6 +649,9 @@ def run_fit_notes(settings: Any, view: Any, output_dir: Path, today: date,
     status = "ok" if not failures else ("partial" if notes else "error")
     outcome: dict[str, Any] = {"status": status, "notes": len(notes), "from_cache": from_cache,
                                "failed": len(failures), "file": FIT_NOTES_NAME}
+    if retried:
+        # Postings whose first answer couldn't be read; each answer is in a raw file.
+        outcome["retried"] = retried
     if isinstance(provider, AnthropicProvider) and provider.cache_read_tokens:
         outcome["cache_read_tokens"] = provider.cache_read_tokens
     if failures:

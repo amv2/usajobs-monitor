@@ -54,6 +54,24 @@ class RunnerTests(unittest.TestCase):
         for name in OFFICE_REPORTS:
             self.assertEqual((self.reports / name).read_bytes(), (folder / name).read_bytes())
 
+    def test_raw_fit_answers_stay_in_the_run_folder(self):
+        from usajobs_monitor.fit import save_bad_answers
+
+        def child(settings, out):
+            summary = make_reports(out)
+            save_bad_answers(out, "1", ["synthetic unreadable answer"])
+            return summary
+
+        with self.search(child):
+            folder, success = runner.execute_search(self.settings)
+        self.assertTrue(success)
+        self.assertTrue((folder / "usajobs_fit_raw_1.txt").is_file())
+        manifest = json.loads((folder / "manifest.json").read_text())
+        self.assertNotIn("usajobs_fit_raw_1.txt", [entry["name"] for entry in manifest["attachments"]])
+        self.assertEqual(list(self.reports.glob("usajobs_fit_raw_*")), [])
+        for summary in (folder / runner.SUMMARY, self.reports / runner.SUMMARY):
+            self.assertNotIn("synthetic unreadable answer", summary.read_text())
+
     def test_history_published_only_with_successful_run(self):
         def child(settings, out):
             make_reports(out)
