@@ -292,7 +292,7 @@ Allow the whole command line, exactly: `export USAJOBS_ALLOW_AI_PROVIDER='my-mod
 | `the claude program was not found` | Install the CLI, or add its folder to `PATH` in `~/.usajobs_env`. |
 | `ai.provider claude-cli is not signed in (or its sign-in expired)` | Run `claude auth login` in a terminal on the computer that runs the schedule, then `claude auth status` should say `"loggedIn": true`. The run stops asking after the first posting, so no other notes are written until you sign in. |
 | `ai.provider claude-cli exited with status 1` | Run `claude` once in a terminal to check you're signed in and within your usage limits. Same for `codex` and `gemini`. |
-| `the AI provider did not answer with a JSON object` | The model didn't follow the format. With Ollama, try a larger model. |
+| `the AI provider did not answer with a JSON object` | The model didn't follow the format, twice: an answer that can't be read is asked for once more. Each such answer is kept in that run's folder as `usajobs_fit_raw_<control number>.txt` so you can see what came back. It may quote your resume. It stays with that run's other files, is never sent with your alerts, and is yours to delete. With Ollama, try a larger model. |
 | `api.openai.com rejected the API key` (or another server's name) | Check the key with `usajobs-monitor credentials status`, and that `api_key_env` names the right variable. |
 | `... does not know ai.model, or ai.base_url is wrong` | Check the model name against the service's list, and that `base_url` ends the way the table above shows (usually `/v1`). |
 | `... turned the request down (HTTP 400)` | The model may not do JSON schema output: set `response_format = "json_object"` or `"none"`. If you set `effort`, try without it. |

@@ -183,6 +183,30 @@ class ResumeTests(unittest.TestCase):
         self.assertEqual(single, "Analyzed things.")
 
 
+class ScriptedProvider:
+    """Gives these answers in order; an exception in the list is raised instead."""
+    label = "scripted"
+
+    def __init__(self, *answers):
+        self.answers, self.calls = list(answers), 0
+
+    def complete(self, system, prompt):
+        self.calls += 1
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+# Synthetic answers a model might give instead of the JSON asked for. The marker
+# stands in for resume wording quoted back, which must stay in the raw file.
+MARKER = "SYNTHETIC RESUME LINE 7731"
+UNESCAPED_QUOTES = '{"fit": "possible", "summary": "Your resume says "' + MARKER + '" in quotes.", "requirements": []}'
+STRAY_BRACES = ("Here is the note.\n" + json.dumps({**GOOD_ANSWER, "summary": MARKER})
+                + "\nNote: I read {" + MARKER + "} as budget work.")
+GOOD_JSON = json.dumps(GOOD_ANSWER)
+
+
 class FitNoteTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -228,6 +252,85 @@ class FitNoteTests(unittest.TestCase):
         for bad in ("no json here", json.dumps({**GOOD_ANSWER, "fit": "great"})):
             with self.subTest(bad=bad), self.assertRaises(FitError):
                 fit.parse_fit(bad)
+
+    def raw_files(self):
+        return sorted(path.name for path in self.out.glob(fit.FIT_RAW_PREFIX + "*"))
+
+    def assert_marker_kept_out(self, outcome):
+        for text in (json.dumps(outcome), (self.out / fit.FIT_NOTES_NAME).read_text(encoding="utf-8"),
+                     (self.out / fit.FIT_CACHE_NAME).read_text(encoding="utf-8")):
+            self.assertNotIn(MARKER, text)
+
+    def test_unreadable_answer_is_asked_again_and_kept(self):
+        settings = self.settings()
+        provider = ScriptedProvider(UNESCAPED_QUOTES, GOOD_JSON, GOOD_JSON)
+        outcome = fit.run_fit_notes(settings, self.view(settings, [job("1"), job("2")]), self.out,
+                                    date(2026, 10, 17), provider)
+        self.assertEqual((outcome["status"], outcome["notes"], outcome["failed"], outcome["retried"], provider.calls),
+                         ("ok", 2, 0, 1, 3))
+        self.assertNotIn("message", outcome)
+        # Only the unreadable answer is kept, byte for byte, and only in its own file.
+        self.assertEqual(self.raw_files(), ["usajobs_fit_raw_1.txt"])
+        raw = self.out / "usajobs_fit_raw_1.txt"
+        self.assertEqual(raw.read_bytes().decode("utf-8"), UNESCAPED_QUOTES)
+        if os.name == "posix":
+            self.assertEqual(raw.stat().st_mode & 0o777, 0o600)
+        self.assert_marker_kept_out(outcome)
+
+    def test_two_unreadable_answers_fail_once_and_keep_both(self):
+        settings = self.settings()
+        provider = ScriptedProvider(STRAY_BRACES, "", GOOD_JSON)
+        outcome = fit.run_fit_notes(settings, self.view(settings, [job("1"), job("2")]), self.out,
+                                    date(2026, 10, 17), provider)
+        self.assertEqual((outcome["status"], outcome["notes"], outcome["failed"], outcome["retried"], provider.calls),
+                         ("partial", 1, 1, 1, 3))
+        self.assertEqual(outcome["message"], "the AI provider did not answer with a JSON object")
+        self.assertEqual(self.raw_files(), ["usajobs_fit_raw_1.txt", "usajobs_fit_raw_1_2.txt"])
+        self.assertEqual((self.out / "usajobs_fit_raw_1.txt").read_bytes().decode("utf-8"), STRAY_BRACES)
+        self.assertEqual((self.out / "usajobs_fit_raw_1_2.txt").read_bytes(), b"")
+        self.assertIn("- 1: the AI provider did not answer with a JSON object",
+                      (self.out / fit.FIT_NOTES_NAME).read_text(encoding="utf-8"))
+        self.assert_marker_kept_out(outcome)
+        # Failures are never cached, so the next run asks again.
+        cached = json.loads((self.out / fit.FIT_CACHE_NAME).read_text(encoding="utf-8"))["entries"]
+        self.assertEqual(len(cached), 1)
+
+    def test_provider_errors_are_not_asked_again(self):
+        settings = self.settings()
+        provider = ScriptedProvider(FitError("ai.provider claude-cli exited with status 1"), GOOD_JSON)
+        outcome = fit.run_fit_notes(settings, self.view(settings, [job("1")]), self.out, date(2026, 10, 17), provider)
+        self.assertEqual((outcome["failed"], provider.calls, "retried" in outcome), (1, 1, False))
+        self.assertEqual(self.raw_files(), [])
+        # A provider error on the second try is what's reported; the first answer is still kept.
+        provider = ScriptedProvider(UNESCAPED_QUOTES, FitError("ai.provider claude-cli took longer than 300 seconds"))
+        outcome = fit.run_fit_notes(settings, self.view(settings, [job("3")]), self.out, date(2026, 10, 17), provider)
+        self.assertEqual((outcome["message"], outcome["retried"], provider.calls),
+                         ("ai.provider claude-cli took longer than 300 seconds", 1, 2))
+        self.assertEqual(self.raw_files(), ["usajobs_fit_raw_3.txt"])
+
+    def test_fit_note_asks_once_more_without_a_run_folder(self):
+        # The fit command keeps no files but gets the second try too, for either parse failure.
+        result = review_job(job(), self.settings().config)
+        for first in ("", json.dumps({**GOOD_ANSWER, "fit": "great"})):
+            with self.subTest(first=first):
+                provider = ScriptedProvider(first, GOOD_JSON)
+                self.assertEqual(fit.fit_note(result, "resume", provider)["fit"], "possible")
+                self.assertEqual(provider.calls, 2)
+        provider = ScriptedProvider("no json", "still no json", GOOD_JSON)
+        with self.assertRaises(FitError):
+            fit.fit_note(result, "resume", provider)
+        self.assertEqual(provider.calls, 2)
+
+    def test_raw_answer_files_stay_in_the_run_folder(self):
+        fit.save_bad_answers(self.out, "../../etc/passwd x", ["first", "second"])
+        self.assertEqual(sorted(path.name for path in self.out.iterdir()),
+                         ["usajobs_fit_raw_______etc_passwd_x.txt", "usajobs_fit_raw_______etc_passwd_x_2.txt"])
+        self.assertEqual(sorted(path.name for path in self.base.iterdir()), ["resume.md", "run"])
+        # Huge answers are cut, and a folder that can't be written to is skipped quietly.
+        fit.save_bad_answers(self.out, "2", ["x" * (fit.RAW_REPLY_CHARS + 10)])
+        self.assertEqual((self.out / "usajobs_fit_raw_2.txt").stat().st_size, fit.RAW_REPLY_CHARS)
+        fit.save_bad_answers(self.base / "no-such-folder", "3", ["x"])
+        self.assertFalse((self.base / "no-such-folder").exists())
 
     def test_run_writes_notes_and_reuses_the_cache(self):
         settings = self.settings()
