@@ -135,7 +135,7 @@ class ProfileTests(unittest.TestCase):
         folder.mkdir(parents=True, exist_ok=True)
         (folder / f"{name}.toml").write_text(
             f'[paths]\nreports_dir = "{reports}"\n[search]\nlocations = ["Denver, Colorado"]\n'
-            'target_role_keywords = ["budget"]\n')
+            'target_role_keywords = ["budget"]\n[report]\nformats = ["html", "csv"]\n')
 
     def cli(self, *argv):
         out, err = io.StringIO(), io.StringIO()
