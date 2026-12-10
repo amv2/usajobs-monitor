@@ -329,7 +329,7 @@ class OutputTests(unittest.TestCase):
             values = dict(zip(header, [cell.value for cell in sheet[2]]))
             self.assertEqual((values["Telework"], values["Travel"], values["Openings"]), ("Yes", "Occasional travel", 3))
 
-            self.assertIn("<b>Details:</b> Telework: Yes · Remote: Yes · Clearance: Secret", (run / HTML_NAME).read_text())
+            self.assertIn("<b>Details:</b> Telework: Yes · Remote: Yes · Clearance: Secret", (run / HTML_NAME).read_text(encoding="utf-8"))
             with zipfile.ZipFile(run / WORD_NAME) as archive:
                 self.assertIn("Details: Telework: Yes · Remote: Yes", archive.read("word/document.xml").decode())
 

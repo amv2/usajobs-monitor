@@ -35,7 +35,9 @@ class DecideManyTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.base = Path(self.temp.name)
+        # Resolved, as the settings resolve their paths: on Windows the temporary folder
+        # can be a short (8.3) name that resolving expands.
+        self.base = Path(self.temp.name).resolve()
         self.config = self.base / "usajobs-monitor.toml"
         # Saving announcements and asking USAJOBS for statuses are tested with decide in
         # test_announcements; here they are off, and the API must not be called.
