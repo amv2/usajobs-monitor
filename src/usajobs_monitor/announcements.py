@@ -49,8 +49,9 @@ def has_copy(folder: Path, number: str) -> bool:
 def opening_statuses(config: Mapping[str, Any], decisions: dict[str, dict[str, str]],
                      today: date) -> tuple[dict[str, dict[str, str]], list[str]]:
     """``(statuses, warnings)``: the USAJOBS status of each application in progress, by control
-    number, from one request. Nothing is asked when ``report.application_status`` is off or no
-    application is in progress. Never raises: a failure is a warning, and the next run asks again."""
+    number, one request each (at most ``api.MAX_STATUS_LOOKUPS``, longest wait first). Nothing
+    is asked when ``report.application_status`` is off or no application is in progress. Never
+    raises: a failure is a warning, keeping the statuses found before it, and the next run asks again."""
     if not config["report"]["application_status"]:
         return {}, []
     numbers = [app["control_number"] for app in applications(decisions, today) if app["active"]]
@@ -61,8 +62,10 @@ def opening_statuses(config: Mapping[str, Any], decisions: dict[str, dict[str, s
     except Exception as exc:  # noqa: BLE001 - a status check never stops a run
         # fetch_opening_status raises fixed text; anything else is named by its type only.
         why = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
-        return {}, [f"Application status: {why}. Your applications are listed without their USAJOBS status; "
-                    "the next run checks again."]
+        found = dict(getattr(exc, "found", None) or {})
+        which = "Some of your applications are" if found else "Your applications are"
+        return found, [f"Application status: {why}. {which} listed without their USAJOBS status; "
+                       "the next run checks again."]
 
 
 def _known_closed(number: str, today: date, *sources: Mapping[str, Any]) -> bool:

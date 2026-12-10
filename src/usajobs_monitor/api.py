@@ -263,9 +263,20 @@ def fetch_job(control_number: str, credentials: dict[str, str], *,
 # The Historic JOA API (developer.usajobs.gov/api-reference/get-api-historicjoa): every
 # announcement, open or closed, with its position opening status. It needs no API key.
 HISTORIC_JOA_URL = "https://data.usajobs.gov/api/historicjoa"
-STATUS_TIMEOUT = 10
+STATUS_TIMEOUT = 20
+# The API takes one control number a request (a list answers HTTP 400), so one lookup asks
+# for at most this many announcements, in the order given.
+MAX_STATUS_LOOKUPS = 10
 # A placeholder the API uses for a date it doesn't have ("1900-01-01T00:00:00").
 _NO_DATE_BEFORE = "2000"
+
+
+class StatusLookupError(RuntimeError):
+    """A status request failed. ``found`` holds the statuses answered before it."""
+
+    def __init__(self, message: str, found: dict[str, dict[str, str]]):
+        super().__init__(message)
+        self.found = found
 
 
 def _joa_date(value: Any) -> str:
@@ -276,14 +287,29 @@ def _joa_date(value: Any) -> str:
 
 def fetch_opening_status(control_numbers: list[str]) -> dict[str, dict[str, str]]:
     """Each announcement's position opening status ("Accepting applications", "Applications
-    under review", "Job canceled", ...) and dates, keyed by control number, in one request.
+    under review", "Job canceled", ...) and dates, keyed by control number.
 
-    One try with a short timeout, so a slow API doesn't hold up a run. Raises ``RuntimeError``
-    on failure (without the response text); announcements the API doesn't know are left out."""
-    numbers = [str(n).strip() for n in control_numbers if str(n).strip().isdigit()]
-    if not numbers:
-        return {}
-    url = f"{HISTORIC_JOA_URL}?{urlencode({'USAJOBSControlNumbers': ','.join(numbers)})}"
+    The API answers one control number a request, so this asks for each in turn, at most
+    ``MAX_STATUS_LOOKUPS`` of them, with one try and a short timeout each so a slow API doesn't
+    hold up a run. The first failure stops it: raises ``StatusLookupError`` (fixed text, never
+    the response) carrying the statuses found before it. Announcements the API doesn't know
+    are left out."""
+    numbers = [n for n in (str(x).strip() for x in control_numbers) if n.isdigit()]
+    found: dict[str, dict[str, str]] = {}
+    for number in list(dict.fromkeys(numbers))[:MAX_STATUS_LOOKUPS]:
+        try:
+            status = _opening_status(number)
+        except RuntimeError as exc:
+            raise StatusLookupError(str(exc), found) from None
+        if status:
+            found[number] = status
+    return found
+
+
+def _opening_status(number: str) -> dict[str, str] | None:
+    """One announcement's status and dates from the Historic JOA API, or None if it doesn't
+    know the control number. Raises ``RuntimeError`` with fixed text on failure."""
+    url = f"{HISTORIC_JOA_URL}?{urlencode({'USAJOBSControlNumbers': number})}"
     request = Request(url, headers={"User-Agent": f"usajobs-monitor/{__version__}", "Accept": "application/json"})
     try:
         with urlopen(request, timeout=STATUS_TIMEOUT) as response:
@@ -297,16 +323,13 @@ def fetch_opening_status(control_numbers: list[str]) -> dict[str, dict[str, str]
     data = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(data, list):
         raise RuntimeError("The USAJOBS Historic JOA API answered without a data list")
-    wanted = set(numbers)
-    found: dict[str, dict[str, str]] = {}
     for item in data:
         if not isinstance(item, dict):
             continue
-        number = str(item.get("usajobsControlNumber") or "").strip()
         status = item.get("positionOpeningStatus")
-        if number in wanted and isinstance(status, str) and status.strip():
-            found[number] = {"status": " ".join(status.split()),
-                             "open_date": _joa_date(item.get("positionOpenDate")),
-                             "close_date": _joa_date(item.get("positionCloseDate")),
-                             "expire_date": _joa_date(item.get("positionExpireDate"))}
-    return found
+        if str(item.get("usajobsControlNumber") or "").strip() == number and isinstance(status, str) and status.strip():
+            return {"status": " ".join(status.split()),
+                    "open_date": _joa_date(item.get("positionOpenDate")),
+                    "close_date": _joa_date(item.get("positionCloseDate")),
+                    "expire_date": _joa_date(item.get("positionExpireDate"))}
+    return None
