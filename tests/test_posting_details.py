@@ -248,6 +248,7 @@ class ConfigTests(unittest.TestCase):
     def test_require_remote_without_remote_searches_warns(self):
         raw = copy.deepcopy(MINIMAL)
         raw["filters"] = {"require_remote": True}
+        raw["report"] = {"formats": ["html", "csv"]}  # set, so validation has no formats warning
         self.assertTrue(any(w.startswith("filters.require_remote:") for w in validate_config(raw)[1]))
         raw["search"]["include_remote_jobs"] = True
         self.assertEqual(validate_config(raw)[1], [])
