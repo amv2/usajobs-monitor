@@ -232,47 +232,145 @@ def cmd_profiles(args: argparse.Namespace) -> int:
     return 0
 
 
+def split_decide_words(words: list[str]) -> tuple[list[str], str | None, list[str]]:
+    """``decide``'s words as ``(control numbers, status, note words)``. The control numbers
+    are the all-digit words before the first other word, which is the status; every word
+    after the status is the note. A status is never all digits, so
+    ``decide 111 222 not_interested 3 roles`` reads as two numbers, a status and a note."""
+    numbers = []
+    for index, word in enumerate(words):
+        if not word.strip().isdigit():
+            return numbers, word, words[index + 1:]
+        numbers.append(word.strip())
+    return numbers, None, []
+
+
+def _except_numbers(values: list[str]) -> tuple[list[str], list[str]]:
+    """``--except 111 222,333 not_interested ...`` as ``(numbers, words after them)``. --except takes
+    every word after it, so the first that isn't a control number starts the status or note."""
+    numbers: list[str] = []
+    for index, value in enumerate(values):
+        parts = [part.strip() for part in value.split(",") if part.strip()]
+        if not parts or not all(part.isdigit() for part in parts):
+            return numbers, values[index:]
+        numbers += parts
+    return numbers, []
+
+
+def _is_status(word: str) -> bool:
+    from .tracking import normalize_status
+
+    try:
+        normalize_status(word)
+    except ValueError:
+        return False
+    return True
+
+
+def _list_decisions(settings) -> int:
+    """``decide`` with no arguments."""
+    from datetime import date
+
+    from .jobs import plain_text
+    from .tracking import decision_lines, load_decisions, load_history
+
+    path = settings.decisions_path
+    decisions, warnings = load_decisions(path)
+    _print_warnings(warnings)
+    if not decisions:
+        print(f"No decisions yet in {path}.")
+    # Rows saved before title and agency were stored: fill them from recent run history.
+    seen_jobs = (load_history(settings.history_path) or {}).get("jobs") or {}
+    for number, decision in decisions.items():
+        for key in ("title", "agency"):
+            decision[key] = decision.get(key) or plain_text((seen_jobs.get(number) or {}).get(key))
+    for line in decision_lines(decisions, date.today()):
+        print(line)
+    return 0
+
+
 def cmd_decide(args: argparse.Namespace) -> int:
     from datetime import date
 
     from .jobs import plain_text
-    from .tracking import (HIDDEN_STATUSES, STATUS_HELP, decision_lines, load_decisions, load_history,
-                           normalize_status, save_decision, status_label)
+    from .tracking import CONTROL_NUMBER_HELP, STATUS_HELP, load_history, normalize_status
 
+    if (args.exceptions or args.run or args.force) and not args.listed:
+        print("decide: --except, --run and --force go with --listed", file=sys.stderr)
+        return 2
     settings = load_settings(args.config, require_credentials=False)
-    path = settings.decisions_path
-    if args.control_number is None:
-        decisions, warnings = load_decisions(path)
-        _print_warnings(warnings)
-        if not decisions:
-            print(f"No decisions yet in {path}.")
-        # Rows saved before title and agency were stored: fill them from recent run history.
-        seen_jobs = (load_history(settings.history_path) or {}).get("jobs") or {}
-        for number, decision in decisions.items():
-            for key in ("title", "agency"):
-                decision[key] = decision.get(key) or plain_text((seen_jobs.get(number) or {}).get(key))
-        for line in decision_lines(decisions, date.today()):
-            print(line)
-        return 0
-    if args.status is None:
+    exceptions, rest = _except_numbers(args.exceptions)
+    words = [*args.words, *rest]
+    if not words and not args.listed:
+        return _list_decisions(settings)
+    numbers, word, note_words = split_decide_words(words)
+    if word is None:
         print(f"decide: give a status: {STATUS_HELP}", file=sys.stderr)
         return 2
-    number = args.control_number.strip()
-    seen = ((load_history(settings.history_path) or {}).get("jobs") or {}).get(number) or {}
-    title = plain_text(seen.get("title"))
-    agency = plain_text(seen.get("agency"))
+    if not _is_status(word):
+        problem = f"unknown status \"{word}\"; use {STATUS_HELP}" if numbers or args.listed else CONTROL_NUMBER_HELP
+        print(f"decide: {problem}", file=sys.stderr)
+        return 2
+    status = normalize_status(word)
+    if args.listed and numbers:
+        print("decide: --listed takes a status, not control numbers; leave postings out with --except",
+              file=sys.stderr)
+        return 2
+    if not args.listed and not numbers:
+        print("decide: put the control numbers before the status (decide 812345600 applied), "
+              "or use --listed for every posting the latest run listed", file=sys.stderr)
+        return 2
+    if args.listed and status == "clear":
+        print("decide: --listed doesn't clear decisions; name them instead: decide <control number> ... clear",
+              file=sys.stderr)
+        return 2
+    if args.note is not None and note_words:
+        print("decide: give the note with --note or after the status, not both", file=sys.stderr)
+        return 2
+    note = args.note if args.note is not None else " ".join(note_words)
     try:
         applied_on = date.fromisoformat(args.applied_on) if args.applied_on else None
     except ValueError:
         print("decide: --applied-on takes a date like 2026-10-14", file=sys.stderr)
         return 2
+    seen_jobs = (load_history(settings.history_path) or {}).get("jobs") or {}
+
+    def known(number: str, details: dict[str, str]) -> dict[str, str]:
+        """``details`` with title and agency filled from run history where it has none."""
+        seen = seen_jobs.get(number) or {}
+        return {**details, "control_number": number,
+                **{key: details.get(key) or plain_text(seen.get(key)) for key in ("title", "agency")}}
+
+    if not args.listed:
+        numbers = list(dict.fromkeys(numbers))
+        if len(numbers) == 1 and not args.dry_run:
+            return _decide_one(settings.decisions_path, known(numbers[0], {}), status, note, applied_on)
+        postings = [known(number, {}) for number in numbers]
+        unknown = [number for number in numbers if number not in seen_jobs]
+        return _decide_many(args, settings.decisions_path, postings, status, note, applied_on, set(), unknown,
+                            "not in the last run's history, so check them against their USAJOBS links")
     try:
-        previous = save_decision(path, number, args.status, " ".join(args.note), title,
-                                 agency=agency, applied_on=applied_on)
+        summary, run_name = _run_summary(settings.reports_dir, args.run)
     except ValueError as exc:
         print(f"decide: {exc}", file=sys.stderr)
         return 2
-    status = normalize_status(args.status)
+    postings = [known(p["control_number"], p) for p in _listed_in_run(summary, run_name)]
+    listed = {p["control_number"] for p in postings}
+    unknown = [number for number in dict.fromkeys(exceptions) if number not in listed]
+    return _decide_many(args, settings.decisions_path, postings, status, note, applied_on, set(exceptions), unknown,
+                        "--except names postings that run didn't list")
+
+
+def _decide_one(path: Path, posting: dict[str, str], status: str, note: str, applied_on) -> int:
+    """One control number: one decision, said in a sentence."""
+    from .tracking import HIDDEN_STATUSES, save_decision, status_label
+
+    number, title, agency = posting["control_number"], posting["title"], posting["agency"]
+    try:
+        previous = save_decision(path, number, status, note, title, agency=agency, applied_on=applied_on)
+    except ValueError as exc:
+        print(f"decide: {exc}", file=sys.stderr)
+        return 2
     label = f"{number} ({title}, {agency})" if title else number
     if status == "clear":
         print(f"Cleared the decision for {label}." if previous else f"{label} had no decision; nothing changed.")
@@ -284,6 +382,123 @@ def cmd_decide(args: argparse.Namespace) -> int:
     if not title:
         print("warning: this control number is not in the last run's history; check it against the USAJOBS link.",
               file=sys.stderr)
+    return 0
+
+
+def _run_summary(reports: Path, run_id: str | None) -> tuple[dict, str]:
+    """The summary of the latest run, or of ``run_id`` from ``reports/runs``, and a name for it."""
+    from .runner import SUMMARY, select_run
+
+    if run_id and run_id != "latest":
+        try:
+            path = select_run(reports, run_id) / SUMMARY
+        except ValueError:
+            raise ValueError(f"no run \"{run_id}\" in {reports / 'runs'}; use a run folder name from there") from None
+    else:
+        path = reports / SUMMARY
+    try:
+        summary = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise ValueError(f"no run yet in {reports}, so nothing is listed; run usajobs-monitor run first") from None
+    except (OSError, ValueError):
+        raise ValueError(f"{path} could not be read") from None
+    if not isinstance(summary, dict):
+        raise ValueError(f"{path} could not be read")
+    name = f"Run {summary['run_id']}" if isinstance(summary.get("run_id"), str) else "The latest run"
+    if summary.get("status") != "ok":
+        raise ValueError(f"{name} did not finish, so it listed nothing; pick an earlier run with --run "
+                         f"(run folder names are in {reports / 'runs'})")
+    return summary, name
+
+
+LIST_COUNTS = {"match": ("match", "matches"), "watch": ("on the watch list",) * 2,
+               "near_miss": ("near miss", "near misses"), "closing_soon": ("closing soon",) * 2}
+
+
+def _listed_in_run(summary: dict, run_name: str) -> list[dict[str, str]]:
+    """The run's listed postings, after a line saying how many there are of each kind."""
+    from .tracking import listed_postings
+
+    postings = listed_postings(summary)
+    counts = {name: sum(p["list"] == name for p in postings) for name in LIST_COUNTS}
+    parts = [f"{count} {LIST_COUNTS[name][count != 1]}" for name, count in counts.items() if count]
+    print(f"{run_name} listed {len(postings)} {'posting' if len(postings) == 1 else 'postings'}"
+          + (f" ({', '.join(parts)})." if parts else "."))
+    reported = summary.get("near_misses_reported")
+    if type(reported) is int and reported > counts["near_miss"]:
+        print(f"Only {counts['near_miss']} of its {reported} near misses are named in its summary (runs before "
+              "decide --listed recorded only the top five); the others are left as they are.")
+    return postings
+
+
+def _decide_many(args: argparse.Namespace, path: Path, postings: list[dict[str, str]], status: str, note: str,
+                 applied_on, exceptions: set[str], unknown: list[str], unknown_why: str) -> int:
+    """Record one status for several postings with a single write, or with --dry-run only
+    say what would change. With --listed, postings you already decided are skipped unless
+    --force, and ``exceptions`` (--except) are left out."""
+    from .tracking import HIDDEN_STATUSES, LIST_NAMES, backup_path, load_decisions, save_decisions, status_label
+
+    decisions, warnings = load_decisions(path)
+    _print_warnings(warnings)
+    record: list[dict[str, str]] = []
+    skipped: list[tuple[dict[str, str], str]] = []
+    for posting in postings:
+        number = posting["control_number"]
+        decision = decisions.get(number)
+        if number in exceptions:
+            skipped.append((posting, "left out with --except"))
+        elif not number.isdigit():
+            skipped.append((posting, "no USAJOBS control number"))
+        elif args.listed and decision and not args.force:
+            skipped.append((posting, f"already {status_label(status)}" if decision["status"] == status
+                            else f"marked {status_label(decision['status'])}; --force replaces it"))
+        else:
+            record.append(posting)
+    had_file = path.is_file()
+    previous: dict[str, dict[str, str] | None] = {p["control_number"]: decisions.get(p["control_number"])
+                                                  for p in record}
+    if record and not args.dry_run:
+        try:
+            previous = save_decisions(path, [p["control_number"] for p in record], status, note,
+                                      {p["control_number"]: p for p in record}, applied_on=applied_on)
+        except ValueError as exc:
+            print(f"decide: {exc}", file=sys.stderr)
+            return 2
+    if status == "clear":
+        skipped += [(p, "had no decision") for p in record if not previous.get(p["control_number"])]
+        record = [p for p in record if previous.get(p["control_number"])]
+
+    def line(posting: dict[str, str]) -> str:
+        what = ", ".join(part for part in (posting["title"], posting["agency"]) if part)
+        return f"  {posting['control_number']:<12} {what or '(no title saved)'}"
+
+    done = "cleared" if status == "clear" else "recorded"
+    if record:
+        verb = ("Would clear" if args.dry_run else "Cleared") if status == "clear" else (
+            ("Would mark" if args.dry_run else "Marked") + f" as {status_label(status)}")
+        print(f"{verb} ({len(record)}):")
+        for posting in record:
+            was = previous.get(posting["control_number"])
+            extra = [LIST_NAMES[posting["list"]]] if posting.get("list") in LIST_NAMES else []
+            if was and status != "clear":
+                extra.append(f"was {was.get('status')}")
+            print(line(posting) + (f" ({'; '.join(extra)})" if extra else ""))
+    if skipped:
+        print(f"Skipped ({len(skipped)}):")
+        for posting, reason in skipped:
+            print(f"{line(posting)}: {reason}")
+    if unknown:
+        print(f"warning: {unknown_why}: {', '.join(unknown)}", file=sys.stderr)
+    counts = f"{len(record)} {done}, {len(skipped)} skipped, {len(unknown)} unknown"
+    if args.dry_run:
+        print(f"{counts}. Dry run: nothing was saved.")
+    elif record:
+        kept = f"; the previous version is {backup_path(path).name}" if had_file else ""
+        print(f"{counts}. Saved in {path}{kept}.")
+        if status in HIDDEN_STATUSES:
+            print("They are hidden from the next run's lists.")
+    else:
+        print(f"{counts}. Nothing changed.")
     return 0
 
 
@@ -536,16 +751,32 @@ def build_parser() -> argparse.ArgumentParser:
     add("check-config", "Validate the config and report what a run would do. Never prints credentials.", cmd_check_config)
     decide = add("decide", "Record what you did about a job: applied, interview, offer, watching, or rejected, "
                            "withdrawn, cancelled (the agency cancelled the posting) and not_interested (hidden "
-                           "from later runs), with an optional note. With no "
+                           "from later runs), with an optional note. Name several control numbers to record the "
+                           "same decision for all of them, or use --listed for every posting a run listed. With no "
                            "arguments, list your applications with days waiting, then your other decisions.",
                  cmd_decide)
-    decide.add_argument("control_number", nargs="?", help="the number in the job's USAJOBS link")
+    decide.usage = ("%(prog)s [options] CONTROL_NUMBER [CONTROL_NUMBER ...] STATUS [NOTE ...]\n"
+                    "       %(prog)s [options] --listed STATUS [NOTE ...]\n"
+                    "       %(prog)s [--config CONFIG | --profile PROFILE]")
     from .tracking import STATUS_ORDER
-    decide.add_argument("status", nargs="?", help=", ".join(STATUS_ORDER) + ", or clear to remove it")
-    decide.add_argument("note", nargs="*", help="optional note, e.g. \"referred, interview 11/3\"")
+    decide.add_argument("words", nargs="*", metavar="CONTROL_NUMBER ... STATUS NOTE ...",
+                        help="one or more control numbers (the number in each job's USAJOBS link), then the "
+                             "status: " + ", ".join(STATUS_ORDER) + ", or clear to remove it; then an optional "
+                             "note, e.g. \"referred, interview 11/3\"")
+    decide.add_argument("--note", metavar="TEXT", help="the note, instead of note words after the status")
     decide.add_argument("--applied-on", metavar="YYYY-MM-DD",
                         help="the day you applied, for an application made before you started tracking it "
                              "(otherwise the day you first mark it applied)")
+    decide.add_argument("--listed", action="store_true",
+                        help="record the status for every posting the latest run listed (matches, watch list, "
+                             "near misses), skipping any you have already decided")
+    decide.add_argument("--except", dest="exceptions", metavar="N", nargs="+", action="extend", default=[],
+                        help="with --listed: leave these control numbers out")
+    decide.add_argument("--run", metavar="RUN_ID",
+                        help="with --listed: use this run (a folder name in reports/runs) instead of the latest")
+    decide.add_argument("--force", action="store_true",
+                        help="with --listed: also replace decisions you already made (applied, watching, ...)")
+    decide.add_argument("--dry-run", action="store_true", help="say what would change, without saving anything")
     fit = add("fit", "AI fit notes comparing your resume with one posting (needs the ai extra and "
                      "ai.send_resume = true; --preview shows what would be sent, without sending).", cmd_fit)
     fit.add_argument("control_number", help="the number in the job's USAJOBS link")
@@ -581,11 +812,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args, extra = parser.parse_known_args(argv)
     if extra:
-        # Before Python 3.12, note words after an option (decide 1 applied --applied-on DATE sent late)
-        # are left over instead of joining the note.
+        # Note words after an option (decide 1 applied --applied-on DATE sent late) are left over
+        # instead of joining the words before the option.
         if getattr(args, "func", None) is not cmd_decide or any(word.startswith("-") for word in extra):
             parser.error("unrecognized arguments: " + " ".join(extra))
-        args.note = [*args.note, *extra]
+        args.words = [*args.words, *extra]
     try:
         if hasattr(args, "profile") and getattr(args, "resolve_config", True):
             from . import profiles

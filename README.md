@@ -218,6 +218,18 @@ control_number,status,note
 812349900,not_interested,
 ```
 
+To record the same decision for several postings, list their control numbers before the status. To pass on everything a run listed except a few, use `--listed`:
+
+```bash
+usajobs-monitor decide 812349900 812349901 812349902 not_interested "wrong series"
+usajobs-monitor decide --listed not_interested --except 812345600 812345700 --dry-run   # show what would change
+usajobs-monitor decide --listed not_interested --except 812345600 812345700 --note "not this round"
+```
+
+`--listed` applies the status to every posting the latest run listed: its matches, watch list and near misses (closing-soon postings are on one of those lists). It skips postings you've already decided (applied, interview, offer, watching or any other status), so an application can't be hidden by accident; `--force` replaces those decisions too. `--except` leaves postings out (separate the numbers with spaces or commas), `--run` takes an earlier run's folder name from `reports/runs` instead of the latest run, and `--dry-run` prints what would change without saving anything. A note, after the status or with `--note`, goes on every posting. Runs made before `--listed` existed record only their top five near misses, so for those it leaves the other near misses alone and says so. `decide` prints what it recorded, what it skipped and why, and any number it didn't recognize.
+
+Each `decide` that changes your decisions writes the file once and keeps the version before the change next to it as `job_decisions.csv.bak` (one copy, replaced by the next change). To undo a bulk change, copy it back.
+
 ## 6. Get results delivered
 
 A run can send its results by email (any SMTP server), Discord, Slack or [ntfy](https://ntfy.sh) push notifications. Add a `[delivery.<channel>]` table for each one you want; with none, reports simply stay in `paths.reports_dir` (a synced folder such as iCloud Drive, OneDrive or Dropbox works for reading them on your phone).
@@ -527,7 +539,7 @@ Your API key is tied to your email address. Your profile, decisions file and rep
 
 **What's safe to commit:** code, tests, docs, `examples/usajobs-monitor.example.toml` and the de-personalized files in `profiles/`.
 
-**What never is** (in a public repository): your own config, your resume, `.env` files, `job_decisions.csv`, `usajobs_job_history.json`, `reports/` (including the run folders and delivery previews) and logs.
+**What never is** (in a public repository): your own config, your resume, `.env` files, `job_decisions.csv` (and its `.bak` copy), `usajobs_job_history.json`, `reports/` (including the run folders and delivery previews) and logs.
 
 The repo's `.gitignore` already covers the defaults:
 
@@ -545,6 +557,7 @@ usajobs_config.json
 
 # Your search data
 job_decisions.csv
+job_decisions.csv.bak
 usajobs_job_history.json
 usajobs_fit_notes*
 resume.*

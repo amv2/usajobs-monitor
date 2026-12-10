@@ -178,6 +178,8 @@ def run_search(settings: Settings, output_dir: Path, *, today: date | None = Non
         "matches": [summary_entry(r, view) for r in view.matches],
         "watch_list": [summary_entry(r, view, with_reasons=True) for r in view.watch],
         "top_near_misses": [summary_entry(r, view, with_reasons=True) for r in view.near[:5]],
+        # Every near miss the reports list, for decide --listed; the entries above are only the top five.
+        "near_miss_control_numbers": [job_id(r.job) for r in view.near],
         "resume_count": len(resumes),
         "report_files": files,
     }

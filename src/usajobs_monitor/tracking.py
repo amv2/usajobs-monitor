@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from .config import CLOSING_SOON_DAYS
 from .jobs import (GS_SCALE_PAY_PLANS, close_date, grade_numbers, job_id, job_pay_plans, job_url, plain_text,
@@ -166,55 +166,130 @@ def normalize_status(value: str) -> str:
     return DECISION_ALIASES[key]
 
 
-def save_decision(path: Path, number: str, status: str, note: str = "", title: str = "",
-                  today: date | None = None, agency: str = "", applied_on: date | None = None) -> dict[str, str] | None:
-    """Add, replace or (with status "clear") remove one decision row, keeping the
-    file's other rows and columns. Returns the row it replaced.
+CONTROL_NUMBER_HELP = "the control number is the number in the job's USAJOBS link, e.g. 812345600"
+BACKUP_SUFFIX = ".bak"
 
-    ``decided_on`` is the day of the latest change. ``applied_on`` is set the day a job
-    is marked applied and carried over through later changes (interview, rejected, ...).
-    Pass ``applied_on`` for an application made before you started tracking it. With no
-    new note, the previous note is kept."""
-    number = number.strip()
-    if not number.isdigit():
-        raise ValueError("the control number is the number in the job's USAJOBS link, e.g. 812345600")
-    status = normalize_status(status)
-    rows: list[dict[str, str]] = []
+
+def backup_path(path: Path) -> Path:
+    """``job_decisions.csv.bak``: the decisions file as it was before ``decide`` last changed it."""
+    return path.with_name(path.name + BACKUP_SUFFIX)
+
+
+def _read_decision_rows(path: Path) -> tuple[list[str], list[dict[str, str]]]:
+    """The file's columns (with any of ours it lacks added) and its rows, as written."""
     columns = list(DECISION_COLUMNS)
-    if path.is_file():
-        with path.open(newline="", encoding="utf-8-sig") as f:
-            reader = csv.DictReader(f)
-            columns = list(reader.fieldnames or columns)
-            rows = [dict(row) for row in reader]
-        for required in DECISION_COLUMNS:
-            if required not in columns:
-                columns.append(required)
-    previous = None
-    kept = []
-    for row in rows:
-        if str(row.get("control_number") or "").strip() == number:
-            previous = row
-        else:
-            kept.append(row)
-    if status != "clear":
-        today = today or date.today()
-        applied = applied_on.isoformat() if applied_on else _applied_on(previous or {})
-        if not applied and status == "applied":
-            applied = today.isoformat()
-        row = {"control_number": number, "status": status,
-               "note": note.strip() or str((previous or {}).get("note") or ""),
-               "title": plain_text(title or (previous or {}).get("title")),
-               "agency": plain_text(agency or (previous or {}).get("agency")),
-               "applied_on": applied, "decided_on": today.isoformat()}
-        kept.append({key: value for key, value in row.items() if key in columns})
+    if not path.is_file():
+        return columns, []
+    with path.open(newline="", encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f)
+        columns = list(reader.fieldnames or columns)
+        rows = [dict(row) for row in reader]
+    for required in DECISION_COLUMNS:
+        if required not in columns:
+            columns.append(required)
+    return columns, rows
+
+
+def _write_decision_rows(path: Path, columns: list[str], rows: list[dict[str, str]]) -> None:
+    """Replace the file in one step, keeping the version it replaces as ``backup_path(path)``."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tmp")
     with tmp.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=columns, extrasaction="ignore", restval="")
         writer.writeheader()
-        writer.writerows(kept)
+        writer.writerows(rows)
+    if path.is_file():
+        backup = backup_path(path)
+        copy = backup.with_name(f".{backup.name}.tmp")
+        copy.write_bytes(path.read_bytes())
+        copy.replace(backup)
     tmp.replace(path)
+
+
+def save_decisions(path: Path, numbers: Sequence[str], status: str, note: str = "",
+                   jobs: Mapping[str, Mapping[str, Any]] | None = None, today: date | None = None,
+                   applied_on: date | None = None) -> dict[str, dict[str, str] | None]:
+    """Add, replace or (with status "clear") remove the decision row for each control
+    number, keeping the file's other rows and columns. The file is read once and written
+    once, and the version it replaces is kept as ``<file>.bak``; clearing numbers that have
+    no decision writes nothing. Returns each number's replaced row, or None.
+
+    ``jobs`` gives each number's ``title`` and ``agency`` where known. ``decided_on`` is the
+    day of the latest change. ``applied_on`` is set the day a job is marked applied and
+    carried over through later changes (interview, rejected, ...). Pass ``applied_on`` for
+    an application made before you started tracking it. With no new note, the previous
+    note is kept."""
+    numbers = list(dict.fromkeys(str(number).strip() for number in numbers))
+    if not all(number.isdigit() for number in numbers):
+        raise ValueError(CONTROL_NUMBER_HELP)
+    status = normalize_status(status)
+    columns, rows = _read_decision_rows(path)
+    previous: dict[str, dict[str, str] | None] = dict.fromkeys(numbers)
+    kept = []
+    for row in rows:
+        number = str(row.get("control_number") or "").strip()
+        if number in previous:
+            previous[number] = row
+        else:
+            kept.append(row)
+    if not numbers or (status == "clear" and not any(previous.values())):
+        return previous
+    if status != "clear":
+        today = today or date.today()
+        for number in numbers:
+            old = previous[number] or {}
+            job = (jobs or {}).get(number) or {}
+            applied = applied_on.isoformat() if applied_on else _applied_on(old)
+            if not applied and status == "applied":
+                applied = today.isoformat()
+            row = {"control_number": number, "status": status,
+                   "note": note.strip() or str(old.get("note") or ""),
+                   "title": plain_text(job.get("title") or old.get("title")),
+                   "agency": plain_text(job.get("agency") or old.get("agency")),
+                   "applied_on": applied, "decided_on": today.isoformat()}
+            kept.append({key: value for key, value in row.items() if key in columns})
+    _write_decision_rows(path, columns, kept)
     return previous
+
+
+def save_decision(path: Path, number: str, status: str, note: str = "", title: str = "",
+                  today: date | None = None, agency: str = "", applied_on: date | None = None) -> dict[str, str] | None:
+    """Add, replace or (with status "clear") remove one decision row; see ``save_decisions``.
+    Returns the row it replaced."""
+    number = number.strip()
+    return save_decisions(path, [number], status, note, {number: {"title": title, "agency": agency}},
+                          today=today, applied_on=applied_on)[number]
+
+
+LIST_NAMES = {"match": "match", "watch": "watch list", "near_miss": "near miss", "closing_soon": "closing soon"}
+
+
+def listed_postings(summary: Mapping[str, Any]) -> list[dict[str, str]]:
+    """Every posting a run listed, from its ``usajobs_last_run.json``: matches, the watch
+    list and near misses in report order, then any closing-soon posting not already named.
+    Each is ``{"control_number", "title", "agency", "list"}``. Runs that predate
+    ``near_miss_control_numbers`` name only their top five near misses."""
+    found: dict[str, dict[str, str]] = {}
+
+    def add(entry: Any, name: str) -> None:
+        details = entry if isinstance(entry, Mapping) else {"control_number": entry}
+        number = str(details.get("control_number") or "").strip()
+        if number and number not in found:
+            found[number] = {"control_number": number, "title": plain_text(details.get("title")).strip(),
+                             "agency": plain_text(details.get("agency")).strip(),
+                             "list": name if name in LIST_NAMES else "closing_soon"}
+
+    def items(key: str) -> list[Any]:
+        value = summary.get(key)
+        return value if isinstance(value, list) else []
+
+    for key, name in (("matches", "match"), ("watch_list", "watch"), ("top_near_misses", "near_miss"),
+                      ("near_miss_control_numbers", "near_miss")):
+        for entry in items(key):
+            add(entry, name)
+    for entry in items("closing_soon_jobs"):
+        add(entry, str(entry.get("list") or "") if isinstance(entry, Mapping) else "")
+    return list(found.values())
 
 
 UNREADABLE_SUFFIX = ".unreadable"
