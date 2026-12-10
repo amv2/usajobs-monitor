@@ -205,6 +205,9 @@ UNESCAPED_QUOTES = '{"fit": "possible", "summary": "Your resume says "' + MARKER
 STRAY_BRACES = ("Here is the note.\n" + json.dumps({**GOOD_ANSWER, "summary": MARKER})
                 + "\nNote: I read {" + MARKER + "} as budget work.")
 GOOD_JSON = json.dumps(GOOD_ANSWER)
+# The production failure: a full-width comma (U+FF0C) between two fields, the rest valid JSON.
+FW_COMMA, FW_COLON, FW_OPEN, FW_CLOSE = "\uff0c", "\uff1a", "\uff5b", "\uff5d"
+FULLWIDTH_COMMA = GOOD_JSON.replace(', "summary"', FW_COMMA + '"summary"')
 
 
 class FitNoteTests(unittest.TestCase):
@@ -320,6 +323,54 @@ class FitNoteTests(unittest.TestCase):
         with self.assertRaises(FitError):
             fit.fit_note(result, "resume", provider)
         self.assertEqual(provider.calls, 2)
+
+    def test_full_width_separators_between_fields_are_read(self):
+        self.assertNotEqual(FULLWIDTH_COMMA, GOOD_JSON)
+        self.assertEqual(fit.parse_fit(FULLWIDTH_COMMA), fit.parse_fit(GOOD_JSON))
+        nested = ('{"fit": "strong"' + FW_COMMA + ' "requirements"' + FW_COLON + ' [' + FW_OPEN
+                  + '"requirement": "GS-11"' + FW_COMMA + ' "status": "met"' + FW_CLOSE + ']}')
+        note = fit.parse_fit("Here you go:\n" + nested)
+        self.assertEqual((note["fit"], note["requirements"]),
+                         ("strong", [{"requirement": "GS-11", "status": "met", "evidence": ""}]))
+
+    def test_full_width_text_inside_strings_is_kept_exactly(self):
+        # Every separator full-width; the strings hold full-width punctuation, escaped
+        # quotes, and a backslash right before a closing quote.
+        answer = {**GOOD_ANSWER, "summary": 'Says "budget' + FW_COMMA + ' formulation" in C:\\',
+                  "strengths": ['"' + FW_COLON + FW_OPEN + FW_CLOSE + '"', "\\" + FW_COMMA]}
+        text = json.dumps(answer, ensure_ascii=False, separators=(FW_COMMA, FW_COLON))
+        self.assertIn('C:\\\\"' + FW_COMMA, text)
+        note = fit.parse_fit(text)
+        self.assertEqual((note["summary"], note["strengths"]), (answer["summary"], answer["strengths"]))
+        self.assertEqual(fit.repaired_json('{"a"' + FW_COLON + '"x' + FW_COMMA + 'y"' + FW_COMMA + '"b": "\\"'
+                                           + FW_COMMA + '"}'),
+                         '{"a":"x' + FW_COMMA + 'y","b": "\\"' + FW_COMMA + '"}')
+        self.assertEqual(fit.repaired_json(GOOD_JSON), GOOD_JSON)
+
+    def test_broken_json_with_full_width_commas_is_still_asked_again(self):
+        broken = UNESCAPED_QUOTES.replace(", ", FW_COMMA)
+        for bad in (broken, '{"fit": "possible"' + FW_COMMA + ' "summary": }'):
+            with self.subTest(bad=bad), self.assertRaises(FitError):
+                fit.parse_fit(bad)
+        settings = self.settings()
+        provider = ScriptedProvider(broken, GOOD_JSON)
+        outcome = fit.run_fit_notes(settings, self.view(settings, [job("1")]), self.out, date(2026, 10, 17), provider)
+        self.assertEqual((outcome["status"], outcome["retried"], provider.calls), ("ok", 1, 2))
+        # The raw file has the answer as received, not the repaired one.
+        self.assertEqual((self.out / "usajobs_fit_raw_1.txt").read_bytes().decode("utf-8"), broken)
+
+    def test_repaired_answer_is_not_asked_again_or_counted(self):
+        settings = self.settings()
+        provider = ScriptedProvider(FULLWIDTH_COMMA, GOOD_JSON)
+        outcome = fit.run_fit_notes(settings, self.view(settings, [job("1"), job("2")]), self.out,
+                                    date(2026, 10, 17), provider)
+        self.assertEqual((outcome["status"], outcome["notes"], outcome["failed"], provider.calls), ("ok", 2, 0, 2))
+        self.assertNotIn("retried", outcome)
+        self.assertEqual(self.raw_files(), [])
+        bad_answers = []
+        provider = ScriptedProvider(FULLWIDTH_COMMA, GOOD_JSON)
+        note = fit.fit_note(review_job(job(), settings.config), "resume", provider, bad_answers=bad_answers)
+        self.assertEqual((note["fit"], provider.calls, bad_answers), ("possible", 1, []))
 
     def test_raw_answer_files_stay_in_the_run_folder(self):
         fit.save_bad_answers(self.out, "../../etc/passwd x", ["first", "second"])

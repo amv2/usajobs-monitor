@@ -237,7 +237,7 @@ Off unless you set `fit_notes = true` or run `usajobs-monitor fit`. Needs `pip i
 | `max_jobs` | `10` | At most this many postings per run (1–50), best first. With `rank`, set it at least as high as your usual match count so every match gets rated. |
 | `timeout_seconds` | `120` | Per request to the provider (5–900). |
 
-Notes are cached in `usajobs_fit_notes_cache.json` in `paths.reports_dir` for 45 days, keyed by posting, the resume text sent and model, so unchanged postings cost nothing on later runs. A failed note is reported in `fit_notes` and `search_warnings` in `usajobs_last_run.json` and never fails the run. An answer that isn't the JSON asked for is asked for once more; `fit_notes.retried` counts those postings, and each unreadable answer is kept in the run folder as `usajobs_fit_raw_<control number>.txt` (kept with the run's other files, never sent with your alerts).
+Notes are cached in `usajobs_fit_notes_cache.json` in `paths.reports_dir` for 45 days, keyed by posting, the resume text sent and model, so unchanged postings cost nothing on later runs. A failed note is reported in `fit_notes` and `search_warnings` in `usajobs_last_run.json` and never fails the run. An answer that isn't the JSON asked for is asked for once more; `fit_notes.retried` counts those postings, and each unreadable answer is kept in the run folder as `usajobs_fit_raw_<control number>.txt` (kept with the run's other files, never sent with your alerts). An answer whose only fault is full-width commas, colons or braces between fields (some models write them) is read as it is, so it isn't asked for again or counted.
 
 ## Old keys (current `usajobs_config.json`)
 
