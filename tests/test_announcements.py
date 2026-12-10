@@ -52,43 +52,60 @@ def full_posting(number=812345600, title="Budget Analyst"):
 
 
 class StatusLookupTests(unittest.TestCase):
-    def fetch(self, outcome, numbers=("812345600", "812345700")):
-        with mock.patch.object(api, "urlopen", side_effect=[outcome]) as urlopen:
+    def fetch(self, outcomes, numbers=("812345600", "812345700")):
+        with mock.patch.object(api, "urlopen", side_effect=outcomes) as urlopen:
             try:
                 return api.fetch_opening_status(list(numbers)), urlopen
             except RuntimeError as exc:
                 return exc, urlopen
 
-    def test_one_request_for_every_number_without_a_key(self):
-        payload = {"paging": {"metadata": {"totalCount": 2}}, "data": [
-            {"usajobsControlNumber": 812345600, "positionOpeningStatus": "Applications under review",
-             "positionOpenDate": "2026-10-01T00:00:00", "positionCloseDate": "2026-10-15T23:59:59",
-             "positionExpireDate": "1900-01-01T00:00:00"},
+    def test_one_request_per_number_without_a_key(self):
+        # The API answers HTTP 400 to a list of control numbers, so each is its own request.
+        first = {"paging": {"metadata": {"totalCount": 2}}, "data": [
             {"usajobsControlNumber": 999, "positionOpeningStatus": "Job closed"},  # not asked for
-            {"usajobsControlNumber": 812345700, "positionOpeningStatus": None}]}
-        found, urlopen = self.fetch(answer(payload))
+            {"usajobsControlNumber": 812345600, "positionOpeningStatus": "Applications  under review",
+             "positionOpenDate": "2026-10-01T00:00:00", "positionCloseDate": "2026-10-15T23:59:59",
+             "positionExpireDate": "1900-01-01T00:00:00"}]}
+        second = {"data": [{"usajobsControlNumber": 812345700, "positionOpeningStatus": None}]}
+        found, urlopen = self.fetch([answer(first), answer(second)])
         self.assertEqual(found, {"812345600": {"status": "Applications under review", "open_date": "2026-10-01",
                                                "close_date": "2026-10-15", "expire_date": ""}})
-        request = urlopen.call_args.args[0]
-        self.assertEqual(request.full_url,
-                         "https://data.usajobs.gov/api/historicjoa?USAJOBSControlNumbers=812345600%2C812345700")
-        self.assertIsNone(request.get_header("Authorization-key"))
-        self.assertNotIn("@", request.get_header("User-agent"))
-        self.assertEqual(urlopen.call_args.kwargs["timeout"], api.STATUS_TIMEOUT)
+        self.assertEqual([c.args[0].full_url for c in urlopen.call_args_list],
+                         ["https://data.usajobs.gov/api/historicjoa?USAJOBSControlNumbers=812345600",
+                          "https://data.usajobs.gov/api/historicjoa?USAJOBSControlNumbers=812345700"])
+        for call in urlopen.call_args_list:
+            self.assertIsNone(call.args[0].get_header("Authorization-key"))
+            self.assertNotIn("@", call.args[0].get_header("User-agent"))
+            self.assertEqual(call.kwargs["timeout"], api.STATUS_TIMEOUT)
+
+    def test_at_most_the_cap_and_each_number_once(self):
+        numbers = [str(812345600 + i) for i in range(api.MAX_STATUS_LOOKUPS + 3)]
+        found, urlopen = self.fetch([answer({"data": []})] * api.MAX_STATUS_LOOKUPS,
+                                    numbers=[numbers[0], *numbers])
+        self.assertEqual(found, {})
+        self.assertEqual([c.args[0].full_url.rpartition("=")[2] for c in urlopen.call_args_list],
+                         numbers[:api.MAX_STATUS_LOOKUPS])
 
     def test_failures_are_fixed_text_and_never_retried(self):
         error = HTTPError(api.HISTORIC_JOA_URL, 503, "x", Message(), io.BytesIO(b"secret body"))
         for outcome, expected in ((error, "HTTP 503"), (URLError("down"), "Unable to reach"),
                                   (TimeoutError(), "Unable to reach"), (answer(b"<html>"), "JSON"),
                                   (answer({"data": "x"}), "data list"), (answer([]), "data list")):
-            result, urlopen = self.fetch(outcome)
-            self.assertIsInstance(result, RuntimeError)
+            result, urlopen = self.fetch([outcome])
+            self.assertIsInstance(result, api.StatusLookupError)
             self.assertIn(expected, str(result))
             self.assertNotIn("secret", str(result))
-            self.assertEqual(urlopen.call_count, 1)
+            self.assertEqual((urlopen.call_count, result.found), (1, {}))
+
+    def test_a_failure_stops_the_rest_and_keeps_what_was_found(self):
+        ok = answer({"data": [{"usajobsControlNumber": 812345600, "positionOpeningStatus": "Job closed"}]})
+        result, urlopen = self.fetch([ok, TimeoutError()], numbers=("812345600", "812345700", "812345800"))
+        self.assertIsInstance(result, api.StatusLookupError)
+        self.assertEqual(urlopen.call_count, 2)
+        self.assertEqual(list(result.found), ["812345600"])
 
     def test_no_numbers_no_request(self):
-        found, urlopen = self.fetch(answer({"data": []}), numbers=["", "abc"])
+        found, urlopen = self.fetch([], numbers=["", "abc"])
         self.assertEqual((found, urlopen.call_count), ({}, 0))
 
 
@@ -119,6 +136,14 @@ class OpeningStatusTests(unittest.TestCase):
             self.assertEqual(found, {})
             self.assertIn(said, warnings[0])
             self.assertIn("the next run checks again", warnings[0])
+
+    def test_a_failure_partway_keeps_the_statuses_found(self):
+        error = api.StatusLookupError("Unable to reach the USAJOBS Historic JOA API (TimeoutError)",
+                                      {"1": {"status": "Job closed"}})
+        with mock.patch.object(api, "fetch_opening_status", side_effect=error):
+            found, warnings = announcements.opening_statuses(validate_config(MINIMAL)[0], self.decisions, TODAY)
+        self.assertEqual(found, {"1": {"status": "Job closed"}})
+        self.assertIn("TimeoutError). Some of your applications are listed without", warnings[0])
 
     def test_settings_default_on_and_are_checked(self):
         report = validate_config(MINIMAL)[0]["report"]
