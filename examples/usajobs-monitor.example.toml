@@ -74,6 +74,15 @@ excluded_pay_plans   = []                 # extra pay plans to treat as executiv
 # senior_executive_terms = ["senior executive service", "executive director", "deputy director"]
 #   (title terms apply only when a posting has no numbered grade, so a GS-15 deputy director is still screened)
 
+# Optional posting-detail filters, all off by default. A posting that doesn't
+# give a detail is never dropped for it.
+# require_telework   = true                  # telework-eligible or remote jobs only
+# require_remote     = true                  # remote jobs only (also set include_remote_jobs = true)
+# exclude_clearances = ["Top Secret", "Q Access"]   # whole words, any case
+# max_travel         = "25% or less"         # "Not required", "Occasional travel", "25% or less",
+#                                            # "50% or less", "75% or less" or "76% or greater"
+# supervisory        = "exclude"             # "any" (default), "only" or "exclude"; judged from the title
+
 # Watch list: relevant postings at these pay plans and grades that failed ONLY the pay rule.
 # With match = "above_grade" the target fills this in for you.
 [filters.watch_list]

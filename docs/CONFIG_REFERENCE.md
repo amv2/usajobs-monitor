@@ -16,7 +16,7 @@ Template: [examples/usajobs-monitor.example.toml](../examples/usajobs-monitor.ex
 2. **Review**: each posting collects zero or more failure reasons.
 3. **Match**: no reasons.
 4. **Watch list**: the *only* reason is pay, and the posting's grade range includes a `watch_list` grade at a `watch_list` pay plan.
-5. **Near miss**: failed only on pay, eligibility route, or appointment type, and clears the near-miss pay and grade floors. Any **hard-no** reason (mismatch, executive, excluded series, another agency's internal posting, no role signal) keeps it off this list.
+5. **Near miss**: failed only on pay, eligibility route, or appointment type, and clears the near-miss pay and grade floors. Any **hard-no** reason (mismatch, executive, excluded series, another agency's internal posting, no role signal, a posting-detail filter) keeps it off this list.
 6. **Hidden**: anything marked `not_interested`, `rejected`, `withdrawn` or `cancelled` in the decisions file, whatever its list.
 
 ## Credentials (environment or keychain)
@@ -123,6 +123,20 @@ Every key in this table except `watch_list` under `at_grade` can come from `[tar
 | `temporary_terms` | built-in | Title phrases that mark a temporary, term, NTE or detail role. Permanence is decided first from the posting's appointment-type code; these only catch what the code misses. Setting it replaces the built-in list. |
 
 Temporary appointments and eligibility gaps are failures but **not** hard no, so they can still show as near misses.
+
+**Posting details** (all off by default; each is a hard no)
+
+USAJOBS search results carry a few work-arrangement details the API reference doesn't list. Every report shows them (a "Details" line per job in the HTML and Word reports, columns at the end of the Excel tracker and the CSV), and delivered messages add short tags such as "Remote", "Telework", "Clearance: Secret" or "Applicant cut-off (50 applications)" where they help. These settings filter on them. A detail the posting doesn't give never excludes it.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `require_telework` | `false` | Drop postings marked not telework eligible. A remote job counts as meeting it, since USAJOBS often marks remote jobs not telework eligible (there is no duty station to telework from). |
+| `require_remote` | `false` | Drop postings marked not remote. Turn on `search.include_remote_jobs` too, or only the remote jobs your location searches happen to return can match (`check-config` warns). |
+| `exclude_clearances` | `[]` | Drop postings whose security clearance contains any of these words, ignoring case, for example `["Top Secret", "Q Access"]`. Whole words, like the other exclusion phrases: `"secret"` matches Secret, Top Secret and Top Secret/SCI. USAJOBS uses wording such as Not Required, Confidential, Secret, Top Secret, Sensitive Compartmented Information, Q Access Authorization, L Access Authorization and Other. |
+| `max_travel` | none | The most travel you'll accept, one of the USAJOBS categories in order: `"Not required"`, `"Occasional travel"`, `"25% or less"`, `"50% or less"`, `"75% or less"`, `"76% or greater"` (any capitalization). Postings that ask for more are dropped. |
+| `supervisory` | `"any"` | `"only"` keeps only supervisory positions; `"exclude"` drops them. The search API has no supervisory flag, so this follows the title: OPM titles supervisory positions "Supervisory …" (a "Supervisor" title counts too). A working title such as "Branch Chief" that doesn't say so counts as not supervisory. |
+
+The reports also show relocation expenses paid, drug testing, the number of openings (a count, or USAJOBS' "Few" or "Many") and how the announcement closes (closing date, open continuous, or an applicant cut-off that can close it early). The run summary (`usajobs_last_run.json`) gives each listed job's details as `posting_details` (flags are `"yes"`, `"no"` or `"unknown"`) and its message tags as `tags`.
 
 ## `[eligibility]`
 

@@ -40,7 +40,10 @@ def posting(number: int, title: str, agency: str, *, upper: int, plan: str = "GS
         "PositionOfferingType": [{"Code": "15317", "Name": "Permanent"}],
         "ApplicationCloseDate": f"{closes}T23:59:59",
         "UserArea": {"Details": {"HiringPath": list(paths), "LowGrade": grade, "HighGrade": grade,
-                                 "PromotionPotential": grade}},
+                                 "PromotionPotential": grade, "TeleworkEligible": number % 2 == 1,
+                                 "RemoteIndicator": False, "SecurityClearance": "Not Required", "TravelCode": "1",
+                                 "Relocation": "False", "TotalOpenings": "1", "DrugTestRequired": "False",
+                                 "AnnouncementClosingType": "01"}},
     }
 
 
