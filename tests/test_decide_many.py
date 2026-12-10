@@ -37,7 +37,14 @@ class DecideManyTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name)
         self.config = self.base / "usajobs-monitor.toml"
-        self.config.write_text('[search]\nlocations = ["Denver, Colorado"]\ntarget_role_keywords = ["budget"]\n')
+        # Saving announcements and asking USAJOBS for statuses are tested with decide in
+        # test_announcements; here they are off, and the API must not be called.
+        self.config.write_text('[search]\nlocations = ["Denver, Colorado"]\ntarget_role_keywords = ["budget"]\n'
+                               '[report]\nformats = ["html", "csv"]\napplication_status = false\n'
+                               'save_announcements = false\n')
+        for name in ("fetch_job", "fetch_opening_status"):
+            patch.object(api, name, side_effect=AssertionError(f"decide called api.{name}")).start()
+        self.addCleanup(patch.stopall)
         self.reports = self.base / "reports"
         self.reports.mkdir()
         (self.reports / "usajobs_job_history.json").write_text(json.dumps({"jobs": {

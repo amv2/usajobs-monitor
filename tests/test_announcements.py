@@ -383,6 +383,45 @@ class DecideTests(unittest.TestCase):
         self.assertIn("doesn't list it now", self.cli("decide", "812345600", "interview")[2])
         self.assertFalse(self.folder.exists())
 
+    def test_several_numbers_save_each_copy_once_and_other_statuses_ask_nothing(self):
+        self.lookup.side_effect = lambda number, *args, **kwargs: full_posting(int(number))
+        reports = self.base / "reports"
+        reports.mkdir()
+        (reports / runner.SUMMARY).write_text(json.dumps({
+            "status": "ok", "run_id": "20261209T120000Z-0123456789ab",
+            "matches": [{"control_number": "812345600", "title": "Budget Analyst"},
+                        {"control_number": "812345700", "title": "Budget Officer"}]}))
+        code, out, err = self.cli("decide", "--listed", "not_interested")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("2 recorded", out)
+        self.lookup.assert_not_called()
+        self.status.assert_not_called()
+        self.assertEqual(self.cli("decide", "812345600", "812345700", "applied", "--dry-run")[0], 0)
+        self.lookup.assert_not_called()
+        code, out, err = self.cli("decide", "812345600", "812345700", "applied")
+        self.assertEqual(code, 0, err)
+        self.assertEqual([c.args[0] for c in self.lookup.call_args_list], ["812345600", "812345700"])
+        self.assertEqual(out.count("Saved a copy of the announcement"), 2)
+        self.assertTrue((self.folder / "812345700.json").is_file())
+        self.lookup.reset_mock()
+        self.assertEqual(self.cli("decide", "812345600", "812345700", "interview")[0], 0)
+        self.lookup.assert_not_called()  # both have copies
+
+    def test_several_numbers_look_up_at_most_five_and_stop_at_a_problem(self):
+        self.lookup.side_effect = lambda number, *args, **kwargs: full_posting(int(number))
+        numbers = [str(812345601 + n) for n in range(7)]
+        code, out, err = self.cli("decide", *numbers, "applied")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.lookup.call_count, announcements.MAX_LOOKUPS)
+        self.assertIn("The next runs save copies of the other 2 announcements.", out)
+        self.lookup.reset_mock()
+        self.lookup.side_effect = RuntimeError("USAJOBS API returned HTTP 500")
+        code, out, err = self.cli("decide", *numbers, "interview")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.lookup.call_count, 1)
+        self.assertEqual(err.count("USAJOBS didn't answer"), 1)
+        self.assertIn("The next run saves a copy of the other announcement.", out)
+
     def test_list_shows_the_usajobs_status(self):
         self.cli("decide", "812345600", "applied")
         self.cli("decide", "812345700", "watching")

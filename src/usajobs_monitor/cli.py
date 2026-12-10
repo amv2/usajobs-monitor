@@ -544,8 +544,10 @@ def _save_announcements(settings, numbers: list[str], status: str) -> None:
         tried += 1
         if not _save_announcement(settings, number, status):
             break
-    if len(missing) > tried:
-        print(f"The next runs save copies of the other {len(missing) - tried} announcements.")
+    left = len(missing) - tried
+    if left:
+        print("The next run saves a copy of the other announcement." if left == 1 else
+              f"The next runs save copies of the other {left} announcements.")
 
 
 def cmd_init(args: argparse.Namespace) -> int:
