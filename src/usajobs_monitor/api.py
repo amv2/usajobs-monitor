@@ -108,8 +108,41 @@ def fetch_all_pages(
         page += 1
 
 
+# The opt-in searches by occupational series and by agency, with no keyword, so a
+# posting in a target series or at a target agency is fetched even when its text
+# misses every keyword: (kind, the setting that turns it on, the setting with its
+# codes, the USAJOBS parameter). USAJOBS takes several codes in one parameter,
+# separated by semicolons, so each kind is one search per location however many
+# codes it lists.
+EXTRA_SEARCHES = (
+    ("series", "search_by_series", "target_job_series", "JobCategoryCode"),
+    ("agency", "search_by_agency", "target_agency_codes", "Organization"),
+)
+KIND_LABELS = {"series": "job series", "agency": "agency"}
+
+
+def extra_search_codes(search: dict[str, Any]) -> dict[str, str]:
+    """The codes each turned-on extra search sends, semicolon-separated, by kind
+    ("series", "agency"). A kind that is off, or has no codes, is left out."""
+    codes = {}
+    for kind, switch, setting, _ in EXTRA_SEARCHES:
+        values = dict.fromkeys(str(code).strip().upper() for code in search.get(setting) or [] if str(code).strip())
+        if search.get(switch) and values:
+            codes[kind] = ";".join(values)
+    return codes
+
+
+def posting_key(job: dict[str, Any]) -> str:
+    """The control number, as in history and decisions. An agency's announcement number
+    (PositionID) is not unique across USAJOBS, so it can't tell two postings apart."""
+    return job_id(job) or str(job.get("PositionURI") or "")
+
+
 def search_label(params: dict[str, Any]) -> str:
     label = params.get("Keyword") or "search"
+    for kind, _, _, parameter in EXTRA_SEARCHES:
+        if params.get(parameter):
+            label = f"{KIND_LABELS[kind]} {params[parameter].replace(';', ', ')}"
     where = params.get("LocationName") or ("remote" if params.get("RemoteIndicator") else "all locations")
     return f"'{label}' ({where})"
 
@@ -118,15 +151,21 @@ class SearchFailed(RuntimeError):
     """Too many of a run's searches failed for its results to be useful."""
 
 
-def search_all_jobs(config: dict[str, Any], *, failures: list[str] | None = None
-                    ) -> tuple[list[dict[str, Any]], int, list[str]]:
-    """Run every keyword in every location (plus remote if enabled); dedupe by control number.
+def search_all_jobs(config: dict[str, Any], *, failures: list[str] | None = None,
+                    extra: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], int, list[str]]:
+    """Run every keyword in every location (plus remote if enabled), then the
+    extra searches by job series and agency if turned on; dedupe by control number.
 
     Without ``failures`` the first failed search raises. With it, a search that
     still fails after its retries is skipped and its label appended, so one bad
     search doesn't cost the whole run. If more than half of the searches fail
     (an outage, or bad credentials), it raises ``SearchFailed`` instead, so the
     run fails and sends its failure notice rather than an empty digest.
+
+    With ``extra`` (an empty dict), the extra searches record what they found:
+    under each kind that ran ("series", "agency") the keys of every posting it
+    returned, under "new" the keys of those no keyword search returned, and
+    under "requests" how many requests they made. It stays empty when they're off.
     """
     credentials = config["credentials"]
     search = config["search"]
@@ -143,7 +182,7 @@ def search_all_jobs(config: dict[str, Any], *, failures: list[str] | None = None
 
     attempted = 0
 
-    def collect(params: dict[str, Any]) -> None:
+    def collect(params: dict[str, Any], found: set[str] | None = None) -> None:
         nonlocal calls, attempted
         attempted += 1
         if failures is None:
@@ -160,20 +199,33 @@ def search_all_jobs(config: dict[str, Any], *, failures: list[str] | None = None
             warnings.append(warning)
         for item in items:
             job = descriptor(item)
-            # The control number, as in history and decisions. An agency's announcement number
-            # (PositionID) is not unique across USAJOBS, so it can't tell two postings apart.
-            key = job_id(job) or str(job.get("PositionURI") or "")
+            key = posting_key(job)
+            if found is not None:
+                found.add(key)
             if key not in seen:
                 seen.add(key)
                 jobs.append(job)
 
+    def everywhere(params: dict[str, Any], found: set[str] | None = None) -> None:
+        """One search in each location, plus a remote-only one if enabled."""
+        for location in search["locations"]:
+            collect({**base_params, **params, "LocationName": location}, found)
+        if search.get("include_remote_jobs"):
+            collect({**base_params, **params, "RemoteIndicator": "true"}, found)
+
     # search_only_keywords widen the fetch but are not relevance signals; their
     # phrases (e.g. "human capital office") are common in application boilerplate.
     for keyword in search["target_role_keywords"] + search.get("search_only_keywords", []):
-        for location in search["locations"]:
-            collect({**base_params, "Keyword": keyword, "LocationName": location})
-        if search.get("include_remote_jobs"):
-            collect({**base_params, "Keyword": keyword, "RemoteIndicator": "true"})
+        everywhere({"Keyword": keyword})
+
+    codes = extra_search_codes(search)
+    from_keywords, keyword_calls = set(seen), calls
+    found_by: dict[str, set[str]] = {kind: set() for kind in codes}
+    for kind, _, _, parameter in EXTRA_SEARCHES:
+        if kind in codes:
+            everywhere({parameter: codes[kind]}, found_by[kind])
+    if extra is not None and codes:
+        extra.update(found_by, new=set().union(*found_by.values()) - from_keywords, requests=calls - keyword_calls)
 
     if failures and len(failures) * 2 > attempted:
         raise SearchFailed(f"{len(failures)} of {attempted} searches failed")

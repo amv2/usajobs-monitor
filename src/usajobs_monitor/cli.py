@@ -34,6 +34,11 @@ def cmd_check_config(args: argparse.Namespace) -> int:
     print(f"Config OK: {settings.config_path}")
     print(f"  Credentials: {credentials}")
     print(f"  Searches per run: {keywords * per_keyword} ({keywords} keywords x {per_keyword} locations)")
+    from .api import KIND_LABELS, extra_search_codes
+    extra = extra_search_codes(search)
+    if extra:
+        kinds = " and ".join(f"by {KIND_LABELS[kind]} ({codes.replace(';', ', ')})" for kind, codes in extra.items())
+        print(f"  Extra searches per run: {len(extra) * per_keyword} ({kinds}, each x {per_keyword} locations)")
     print(f"  Reports folder: {settings.reports_dir}")
     print(f"  Decisions file: {settings.decisions_path}"
           + ("" if settings.decisions_path.is_file() else " (not created yet)"))
@@ -110,6 +115,9 @@ def cmd_search(args: argparse.Namespace) -> int:
     print(f"Reviewed {summary['jobs_reviewed']} jobs across {summary['usajobs_searches']} USAJOBS searches.")
     print(f"Matches: {summary['matches_after_final_filters']}  Watch list: {summary['watch_list_count']}  "
           f"Near misses: {summary['near_misses_reported']}")
+    from .runner import extra_searches_line
+    if line := extra_searches_line(summary):
+        print(line)
     for warning in summary["search_warnings"]:
         print(f"warning: {warning}", file=sys.stderr)
     from .reports import REPORT_LABELS
@@ -141,7 +149,21 @@ def cmd_run(args: argparse.Namespace) -> int:
               file=sys.stderr)
         return 2
     print(json.dumps(outcome, indent=2))
+    _print_extra_searches(outcome)
     return code
+
+
+def _print_extra_searches(outcome: dict) -> None:
+    """The run's line on its extra searches, on standard error so standard output stays JSON."""
+    from .runner import SUMMARY, extra_searches_line
+    if outcome.get("search_status") != "ok":
+        return
+    try:
+        line = extra_searches_line(json.loads((Path(outcome["run_directory"]) / SUMMARY).read_text(encoding="utf-8")))
+    except (KeyError, OSError, ValueError, TypeError, AttributeError):
+        return
+    if line:
+        print(line, file=sys.stderr)
 
 
 def _run_all(args: argparse.Namespace) -> int:

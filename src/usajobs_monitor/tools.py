@@ -78,13 +78,15 @@ def search_jobs(settings: Settings, keyword: str = "", location: str = "", remot
     """Search USAJOBS and screen every result against the profile.
 
     With no keyword, this runs the profile's own searches (every keyword in
-    every location), which can take many requests.
+    every location, plus its job series and agency searches if turned on),
+    which can take many requests. A keyword search runs just that keyword.
     """
     config = settings.config
     search = dict(config["search"])
     if keyword.strip():
         search["target_role_keywords"] = [keyword.strip()]
         search["search_only_keywords"] = []
+        search["search_by_series"] = search["search_by_agency"] = False
         if location.strip() or remote:
             search["locations"] = [location.strip()] if location.strip() else []
             search["include_remote_jobs"] = bool(remote)

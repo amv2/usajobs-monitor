@@ -277,7 +277,8 @@ def validate_config(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
     search = check.section(config, "search")
     check.unknown(search, "search", {"locations", "radius_miles", "include_remote_jobs", "date_posted_days",
                                      "salary_query_floor", "target_role_keywords", "search_only_keywords",
-                                     "role_title_terms", "target_job_series", "target_agencies"})
+                                     "role_title_terms", "target_job_series", "target_agencies",
+                                     "search_by_series", "search_by_agency", "target_agency_codes"})
     check.strings(search, "locations", "search", None, required=True)
     check.number(search, "radius_miles", "search", 25, integer=True)
     check.boolean(search, "include_remote_jobs", "search", False)
@@ -289,6 +290,7 @@ def validate_config(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
     series_hint = 'expected a 4-digit series like "0510"'
     check.strings(search, "target_job_series", "search", [], pattern=r"\d{4}", hint=series_hint)
     check.strings(search, "target_agencies", "search", [])
+    _check_extra_searches(check, search)
 
     filters = check.section(config, "filters")
     _check_target(check, config, filters)
@@ -374,6 +376,21 @@ def validate_config(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
     if check.errors:
         raise ConfigError(check.errors)
     return config, check.warnings
+
+
+def _check_extra_searches(check: _Checker, search: dict[str, Any]) -> None:
+    """The optional searches by job series and by agency code. Both are off by default."""
+    check.boolean(search, "search_by_series", "search", False)
+    check.boolean(search, "search_by_agency", "search", False)
+    check.strings(search, "target_agency_codes", "search", [], pattern=r"[A-Za-z0-9]{2,8}",
+                  hint="expected a USAJOBS organization code (2 to 8 letters and digits), not an agency name; "
+                       "docs/CONFIG_REFERENCE.md says where to look codes up")
+    if search.get("search_by_series") is True and not search.get("target_job_series"):
+        check.warnings.append("search.search_by_series: target_job_series is empty, so no job series searches run")
+    if search.get("search_by_agency") is True and not search.get("target_agency_codes"):
+        check.warnings.append("search.search_by_agency: target_agency_codes is empty, so no agency searches run. "
+                              "They need USAJOBS organization codes, not the names in target_agencies; "
+                              "docs/CONFIG_REFERENCE.md says where to look them up")
 
 
 def _check_presets(check: _Checker, eligibility: dict[str, Any]) -> None:
