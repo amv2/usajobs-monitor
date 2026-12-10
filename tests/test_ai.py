@@ -774,13 +774,14 @@ class RankedRunTests(unittest.TestCase):
 
     def test_hide_fit_levels_takes_the_fit_levels_and_warns_without_fit_notes(self):
         self.assertEqual(config_module.AI_FIT_LEVELS, fit.FIT_LEVELS)
-        config, warnings = validate_config(BASE)
+        base = {**BASE, "report": {"formats": ["html", "csv"]}}  # set, so validation has no formats warning
+        config, warnings = validate_config(base)
         self.assertEqual((config["delivery"]["hide_fit_levels"], warnings), ([], []))
-        config, warnings = validate_config({**BASE, "delivery": {"hide_fit_levels": ["stretch", "unlikely"]}})
+        config, warnings = validate_config({**base, "delivery": {"hide_fit_levels": ["stretch", "unlikely"]}})
         self.assertEqual(config["delivery"]["hide_fit_levels"], ["stretch", "unlikely"])
         self.assertEqual(warnings, ["delivery.hide_fit_levels: postings get a fit level only with ai.fit_notes = true; "
                                     "messages list every posting until then"])
-        _, warnings = validate_config({**BASE, "delivery": {"hide_fit_levels": ["unlikely"]},
+        _, warnings = validate_config({**base, "delivery": {"hide_fit_levels": ["unlikely"]},
                                        "ai": {"fit_notes": True, "send_resume": True}})
         self.assertFalse(any("hide_fit_levels" in w for w in warnings))
         for value, error in ((["unlikely", "Unlikely"], 'delivery.hide_fit_levels[1]: expected one of "strong", '
@@ -788,7 +789,7 @@ class RankedRunTests(unittest.TestCase):
                              ("unlikely", "delivery.hide_fit_levels: expected a list of strings, not a single string"),
                              ([3], "delivery.hide_fit_levels[0]: expected a string")):
             with self.subTest(value=value), self.assertRaises(ConfigError) as caught:
-                validate_config({**BASE, "delivery": {"hide_fit_levels": value}})
+                validate_config({**base, "delivery": {"hide_fit_levels": value}})
             self.assertEqual(caught.exception.errors, [error])
 
 
