@@ -27,11 +27,14 @@ A **subscription** is the monthly plan you sign in to the app with. An **API key
 
 ## Before you start (options 2 to 7)
 
-1. Install the `ai` extra. It adds PDF resume reading, and the Claude API client:
+1. Install the extra your resume and provider need. A PDF resume needs the `pdf` extra, with any provider. The Claude API (`provider = "anthropic"`, option 6) needs the `anthropic` extra. `ai` installs both:
 
    ```bash
-   pip install -e ".[ai]"
+   pip install -e ".[pdf]"   # a PDF resume, with any provider but anthropic
+   pip install -e ".[ai]"    # the Claude API, plus PDF resumes
    ```
+
+   With a `.docx`, `.md` or `.txt` resume and any provider but `anthropic`, you need no extra: Word files are read with python-docx, which the core install includes.
 
 2. Add your resume and consent to your profile. Then pick a provider from the sections below:
 

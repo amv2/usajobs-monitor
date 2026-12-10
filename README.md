@@ -73,7 +73,7 @@ The package is on [PyPI](https://pypi.org/project/usajobs-monitor/). [pipx](http
 pipx install usajobs-monitor
 ```
 
-Add optional extras in brackets, for example `pipx install "usajobs-monitor[keyring]"` for the system keychain (step 3), `[ai]` for resume fit notes or `[mcp]` for the MCP server (step 8). To add an extra later, run `pipx install --force` with the new list. `pipx upgrade usajobs-monitor` updates it.
+Add optional extras in brackets, for example `pipx install "usajobs-monitor[keyring]"` for the system keychain (step 3), `[ai]` for resume fit notes (a CLI or local model needs only `[pdf]`, for a PDF resume) or `[mcp]` for the MCP server (step 8). To add an extra later, run `pipx install --force` with the new list. `pipx upgrade usajobs-monitor` updates it.
 
 With [uv](https://docs.astral.sh/uv/): `uv tool install usajobs-monitor`. With plain pip, use a virtual environment:
 
@@ -441,7 +441,10 @@ For each match (and watch-list job, by default), a model reads the posting's qua
 
 ```bash
 pip install -e ".[ai]"     # or: pipx install --force "usajobs-monitor[ai]"; PDF resume reading, plus the Claude API client
+pip install -e ".[pdf]"    # or: pipx install --force "usajobs-monitor[pdf]"; PDF resume reading only, for any provider but anthropic
 ```
+
+Only two things need an extra package: a PDF resume (`pdf`) and the `anthropic` provider (`anthropic`); `ai` installs both. The CLI, Ollama, `openai` and `command` providers need none, and neither do `.docx`, `.md` and `.txt` resumes (Word files are read with python-docx, which the core install includes).
 
 Then add to your profile, with the `provider` for the way you picked in [docs/AI.md](https://github.com/amv2/usajobs-monitor/blob/main/docs/AI.md):
 
@@ -609,7 +612,7 @@ pip install -e ".[ai,mcp,keyring]"   # the extras are optional; tests that need 
 python -m unittest discover -s tests
 ```
 
-Without installing, `PYTHONPATH=src python -m unittest discover -s tests` works too. The [tests workflow](https://github.com/amv2/usajobs-monitor/blob/main/.github/workflows/tests.yml) runs the same suite on Python 3.11 to 3.14, on Linux and Windows, for every pull request and once a week against the latest dependencies. Pull requests also run `ruff check --select E4,E7,E9,F` (unused imports and real mistakes, not style); the weekly run adds `pip-audit` on the installed dependencies.
+Without installing, `PYTHONPATH=src python -m unittest discover -s tests` works too. The [tests workflow](https://github.com/amv2/usajobs-monitor/blob/main/.github/workflows/tests.yml) runs the same suite on Python 3.11 to 3.15, on Linux and Windows, for every pull request and once a week against the latest dependencies. Pull requests also run `ruff check --select E4,E7,E9,F` (unused imports and real mistakes, not style); the weekly run adds `pip-audit` on the installed dependencies.
 
 Releases are cut as described in [docs/RELEASING.md](https://github.com/amv2/usajobs-monitor/blob/main/docs/RELEASING.md).
 

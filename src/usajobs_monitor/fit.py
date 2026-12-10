@@ -7,8 +7,9 @@ to the configured provider only when ``ai.send_resume = true``.
 Providers are swappable (``ai.provider``):
 
 * ``"anthropic"`` (default): the Claude API through the ``anthropic`` package
-  from the ``ai`` extra. The key comes from ``ANTHROPIC_API_KEY`` (or
-  ``ai.api_key_env``) in the environment or the OS keychain.
+  from the ``anthropic`` extra (``ai`` includes it). The key comes from
+  ``ANTHROPIC_API_KEY`` (or ``ai.api_key_env``) in the environment or the OS
+  keychain.
 * ``"openai"``: any service or local server that speaks the OpenAI Chat
   Completions API (OpenAI, Gemini, OpenRouter, LM Studio, Ollama and others),
   at ``ai.base_url``, over the standard library. The key comes from

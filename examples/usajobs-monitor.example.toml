@@ -123,9 +123,10 @@ formats = ["html", "csv"]   # also "docx" (Word briefing) and "xlsx" (Excel trac
 # [delivery.ntfy]               # topic from USAJOBS_NTFY_TOPIC
 # server = "https://ntfy.sh"
 
-# Optional AI add-on (pip install "usajobs-monitor[ai]"): resume fit notes for
-# each match. Your resume is never sent unless send_resume = true. docs/AI.md
-# explains each provider and what it needs. Pick one provider line:
+# Optional AI add-on (pip install "usajobs-monitor[ai]", or [pdf] alone for a PDF
+# resume with any provider but anthropic): resume fit notes for each match. Your
+# resume is never sent unless send_resume = true. docs/AI.md explains each
+# provider and what it needs. Pick one provider line:
 # [ai]
 # resume      = "resume.md"   # .md, .txt, .docx or .pdf, or a folder of versions
 # resume_choice = "match"     # with a folder: send each posting only the version that fits it
