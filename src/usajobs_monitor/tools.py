@@ -27,7 +27,7 @@ from .jobs import (
 )
 from .reasons import code_of, is_hard_no
 from .review import ReviewResult, applicant_label, eligibility_screen, hiring_paths, is_internal_other_agency, review_job
-from .config import Settings, current_agency_terms
+from .config import MAX_DATE_POSTED_DAYS, Settings, current_agency_terms
 from .tracking import build_view, load_decisions, near_miss_reason_text, watch_list_label
 
 MAX_RESULTS = 50
@@ -89,6 +89,8 @@ def search_jobs(settings: Settings, keyword: str = "", location: str = "", remot
             search["locations"] = [location.strip()] if location.strip() else []
             search["include_remote_jobs"] = bool(remote)
     if days is not None:
+        if not 0 <= int(days) <= MAX_DATE_POSTED_DAYS:
+            raise ToolInputError(f"days must be 0 to {MAX_DATE_POSTED_DAYS}, the range the USAJOBS search accepts")
         search["date_posted_days"] = int(days)
     jobs, calls, warnings = api.search_all_jobs({**config, "search": search})
     # The profile's filters and eligibility apply as in a scheduled run; an

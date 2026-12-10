@@ -81,6 +81,16 @@ class ValidationTests(unittest.TestCase):
             'eligibility.service: expected one of "competitive", "excepted", "none"',
         ]))
 
+    def test_date_posted_days_is_the_range_usajobs_accepts(self):
+        for days in (0, 60):
+            config, _ = validate_config({"search": {**MINIMAL["search"], "date_posted_days": days}})
+            self.assertEqual(config["search"]["date_posted_days"], days)
+        self.assertEqual(validate_config(MINIMAL)[0]["search"]["date_posted_days"], 14)
+        self.assertEqual(self.errors({"search": {**MINIMAL["search"], "date_posted_days": 61}}),
+                         ["search.date_posted_days: expected 0 to 60, the range the USAJOBS search accepts"])
+        self.assertEqual(self.errors({"search": {**MINIMAL["search"], "date_posted_days": -1}}),
+                         ["search.date_posted_days: must not be negative"])
+
     def test_unknown_keys_warn(self):
         _, warnings = validate_config({**MINIMAL, "filtres": {}, "search": {**MINIMAL["search"], "radius": 5}})
         self.assertIn("filtres: unknown setting, ignored", warnings)

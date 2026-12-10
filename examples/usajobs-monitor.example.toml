@@ -23,7 +23,7 @@ current_agency_terms = ["Department of Example", "DOE-X"]  # how postings name y
 locations           = ["Washington, District of Columbia", "Arlington, Virginia", "Bethesda, Maryland"]
 radius_miles        = 35
 include_remote_jobs = false
-date_posted_days    = 14
+date_posted_days    = 14       # 0 to 60; make it longer than the gap between your runs
 salary_query_floor  = 120000   # sent to USAJOBS; drops low-paying postings before download
 
 # Each keyword is searched in each location. These also count toward relevance.

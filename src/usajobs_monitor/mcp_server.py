@@ -79,7 +79,7 @@ def build_server(load: Callable[[str], Settings]):
         searches (every saved keyword in every saved location; slower).
         location: a city or state, e.g. "Denver, Colorado". Defaults to the profile's locations.
         remote: search remote postings (alone, or with location).
-        days: only postings from the last N days (default: the profile's setting).
+        days: only postings from the last N days, 0 to 60 (default: the profile's setting).
         include_excluded: also list postings that failed hard checks.
         limit: at most this many postings (1-50), matches first.
         profile: a saved profile name; empty uses the server's default.

@@ -176,7 +176,9 @@ def _closing_item(entry: dict, watch_label: str) -> Item:
     level = text(entry.get("ai_level"), "")
     if level:
         facts.append(f"{level} fit")
-    facts += [text(entry.get("agency")), grade(entry)]
+    facts.append(text(entry.get("agency")))
+    # From the run history: the search no longer returns the posting, so there is no grade to show.
+    facts.append("older than the search window" if entry.get("older_than_search_window") is True else grade(entry))
     return Item(title, [" · ".join(facts)], job_url(entry.get("url")))
 
 

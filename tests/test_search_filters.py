@@ -332,10 +332,13 @@ class AppointmentTypeTests(unittest.TestCase):
         self.assertIn("temporary", review.appointment_type_reason(self.job(codes=("",), name="Temporary NTE 1 year"), self.terms))
 
 
-def result(title, reasons, *, number, plan="GS", low="15", high="15", close="2026-12-31", score=3, kept=None):
+def result(title, reasons, *, number, plan="GS", low="15", high="15", close="2026-12-31", score=3, kept=None,
+           posted=None):
     job = {"PositionTitle": title, "OrganizationName": "Agency", "PositionURI": f"https://www.usajobs.gov/job/{number}",
            "JobGrade": [{"Code": plan}], "ApplicationCloseDate": f"{close}T23:59:59.9970",
            "UserArea": {"Details": {"LowGrade": low, "HighGrade": high}}}
+    if posted:
+        job["PublicationStartDate"] = f"{posted}T00:00:00.0000"
     return review.ReviewResult(job=job, kept=not reasons if kept is None else kept, reasons=reasons, score=score)
 
 
@@ -417,10 +420,12 @@ class HistoryAndDecisionTests(unittest.TestCase):
         self.assertEqual(view.history["jobs"]["1"]["first_seen"], "2026-10-16")
 
     def test_new_closing_and_dropped(self):
-        first = self.view([result("old match", [], number=1), result("old near", [SALARY], number=2, low="13", high="13"),
+        # Posted inside the search window, so a posting that leaves the results early was taken down.
+        first = self.view([result("old match", [], number=1),
+                           result("old near", [SALARY], number=2, low="13", high="13", posted="2026-10-10"),
                            result("closed watch", [SALARY], number=3, close="2026-10-15")], marker="run-1")
-        second = self.view([result("old match", [], number=1, close="2026-10-18"), result("new match", [], number=4)],
-                           history=first.history)
+        second = self.view([result("old match", [], number=1, close="2026-10-18"),
+                            result("new match", [], number=4, posted="2026-10-12")], history=first.history)
         self.assertEqual(second.flags["1"], ["CLOSING SOON"])
         self.assertEqual(second.flags["4"], ["NEW"])
         self.assertEqual(second.new_count(second.matches), 1)
@@ -431,7 +436,7 @@ class HistoryAndDecisionTests(unittest.TestCase):
         self.assertEqual({d["control_number"] for d in third.dropped}, {"4"})
 
     def test_incomplete_run_reports_nothing_dropped_and_keeps_tracking(self):
-        first = self.view([result("a", [], number=1), result("b", [], number=2)], marker="run-1")
+        first = self.view([result("a", [], number=1), result("b", [], number=2, posted="2026-10-10")], marker="run-1")
         # Job 2 is missing only because its search failed.
         partial = tracking.build_view([result("a", [], number=1)], WATCH_CONFIG, first.history, {}, self.today,
                                       "run-2", ["'b' (Bethesda)"])
