@@ -14,6 +14,7 @@ compose.yaml
 job_decisions.csv
 usajobs_job_history.json
 usajobs_fit_notes*
+announcements/
 resume.*
 reports/
 runs/

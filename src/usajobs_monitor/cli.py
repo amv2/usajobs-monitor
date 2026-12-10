@@ -210,7 +210,7 @@ def cmd_decide(args: argparse.Namespace) -> int:
         for number, decision in decisions.items():
             for key in ("title", "agency"):
                 decision[key] = decision.get(key) or plain_text((seen_jobs.get(number) or {}).get(key))
-        for line in decision_lines(decisions, date.today()):
+        for line in decision_lines(decisions, date.today(), statuses=_usajobs_statuses(settings, decisions)):
             print(line)
         return 0
     if args.status is None:
@@ -240,10 +240,29 @@ def cmd_decide(args: argparse.Namespace) -> int:
               + (f" (was {previous.get('status')})" if previous else "") + f". Saved in {path}.")
         if status in HIDDEN_STATUSES:
             print("It is hidden from the next run's lists.")
+        _save_announcement(settings, number, status)
     if not title:
         print("warning: this control number is not in the last run's history; check it against the USAJOBS link.",
               file=sys.stderr)
     return 0
+
+
+def _usajobs_statuses(settings, decisions: dict) -> dict:
+    """Each application's announcement status on USAJOBS, for the ``decide`` list."""
+    from datetime import date
+
+    from .announcements import opening_statuses
+    statuses, warnings = opening_statuses(settings.config, decisions, date.today())
+    _print_warnings(warnings)
+    return statuses
+
+
+def _save_announcement(settings, number: str, status: str) -> None:
+    """A job that just became an application: save its announcement if there's no copy yet."""
+    from .announcements import save_after_decide
+    message, problem = save_after_decide(settings, number, status)
+    if message:
+        print(f"warning: {message}" if problem else message, file=sys.stderr if problem else sys.stdout)
 
 
 def cmd_init(args: argparse.Namespace) -> int:

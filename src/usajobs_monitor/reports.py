@@ -341,15 +341,17 @@ def add_sheet(wb: Any, title: str, color: str, rows: list[list[Any]], headers: l
 
 
 APPLICATION_HEADERS = ["Status", "Title", "Agency", "Applied On", "Days Since Applied", "Last Update",
-                       "Days Since Update", f"No Update In {STALE_DAYS} Days", "In This Run", "Note", "USAJOBS URL",
-                       "Control Number"]
-APPLICATION_WIDTHS = [20, 38, 32, 14, 12, 14, 12, 14, 16, 40, 48, 16]
+                       "Days Since Update", f"No Update In {STALE_DAYS} Days", "In This Run", "Status On USAJOBS",
+                       "Note", "USAJOBS URL", "Control Number"]
+APPLICATION_WIDTHS = [20, 38, 32, 14, 12, 14, 12, 14, 16, 26, 40, 48, 16]
 
 
 def application_row(app: dict[str, Any]) -> list[Any]:
+    usajobs = app.get("usajobs_status") or {}
     return [status_label(app["status"]), app["title"], app["agency"], app["applied_on"], app["days_since_applied"],
             app["last_update"], app["days_since_update"], "Yes" if app["stale"] else "",
-            LIST_LABELS.get(app["list"], "Not in results"), app["note"], app["url"], app["control_number"]]
+            LIST_LABELS.get(app["list"], "Not in results"), usajobs.get("status", ""), app["note"], app["url"],
+            app["control_number"]]
 
 
 def write_excel(path: Path, results: list[ReviewResult], config: dict[str, Any], resumes: list[Path], calls: int,

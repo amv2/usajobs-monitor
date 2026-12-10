@@ -189,10 +189,14 @@ def _days(value: object) -> int | None:
 
 
 def _application_item(entry: dict) -> Item:
-    """One application in progress: status and how long it has waited, then your note (email only)."""
+    """One application in progress: status and how long it has waited, the announcement's
+    status on USAJOBS, then your note (email only)."""
     status = entry.get("status")
+    number = entry.get("control_number")
+    usajobs = entry.get("usajobs_status")
     flags, facts = application_text({
         "status": status if status in ACTIVE_STATUSES else "",
+        "control_number": number if isinstance(number, str) and number.isdigit() else "",
         "agency": text(entry.get("agency"), ""),
         "applied_on": iso_date(entry.get("applied_on")),
         "days_since_applied": _days(entry.get("days_since_applied")),
@@ -200,6 +204,7 @@ def _application_item(entry: dict) -> Item:
         "days_since_update": _days(entry.get("days_since_update")),
         "stale": entry.get("stale") is True,
         "list": entry.get("list") if entry.get("list") in STILL_LISTED else "",
+        "usajobs_status": {"status": text(usajobs.get("status"), "")[:100]} if isinstance(usajobs, dict) else {},
     })
     title = text(entry.get("title")) + (f" [{', '.join(flags)}]" if flags else "")
     details = [" · ".join(facts)]
