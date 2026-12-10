@@ -240,6 +240,31 @@ class SearchWindowTests(unittest.TestCase):
         self.assertEqual(partial.dropped, [])
         self.assertEqual([e["control_number"] for e in partial.closing_from_history], ["1"])
 
+    def test_fit_level_from_history_is_kept_and_hide_fit_levels_applies(self):
+        seen = self.run_on(date(2026, 11, 14),
+                           [result("aged match", [], number=1, posted="2026-11-01", close="2026-11-27"),
+                            result("aged watched", [], number=3, posted="2026-11-01", close="2026-11-27")], None)
+        seen.history["jobs"]["1"]["fit_level"] = "unlikely"  # as run_search records it after fit notes
+        seen.history["jobs"]["3"]["fit_level"] = "unlikely"
+        decisions = {"3": {"status": "watching", "note": ""}}
+        listed = result("listed match", [], number=2, close="2026-11-27", posted="2026-11-20")
+        found = self.run_on(date(2026, 11, 25), [listed], seen.history, decisions)
+        self.assertEqual(found.history["jobs"]["1"]["fit_level"], "unlikely")  # carried while it is open
+        entries = runner.closing_soon_entries(found)
+        self.assertEqual([(e["control_number"], e.get("ai_level", "")) for e in entries],
+                         [("2", ""), ("1", "Unlikely"), ("3", "Unlikely")])
+        summary = {"jobs_reviewed": 1, "usajobs_searches": 1, "matches_after_final_filters": 1,
+                   "target_agency_matches": 0, "near_misses_reported": 0, "new_since_last_run": {"matches": 1},
+                   "closing_soon_days": 3, "closing_soon": found.closing_soon_count(), "closing_soon_jobs": entries,
+                   "matches": []}
+        digest = build_digest({"status": "ok", "run_id": "run"}, summary,
+                              datetime(2026, 11, 25, 17, tzinfo=timezone.utc), hide_fit_levels=["unlikely"])
+        section = next(s for s in digest.sections if s.heading.startswith("Closing soon"))
+        # The one you marked watching always shows; the other is counted, and the subject counts all three.
+        self.assertEqual([i.title.split(" [")[0] for i in section.items], ["listed match", "aged watched"])
+        self.assertIn("1 unlikely fit not shown (see the reports).", section.lines)
+        self.assertIn("3 closing soon", digest.subject)
+
     def test_digest_and_reports_show_postings_past_the_window(self):
         listed = result("listed match", [], number=2, close="2026-11-27", posted="2026-11-20")
         seen = self.run_on(date(2026, 11, 14),

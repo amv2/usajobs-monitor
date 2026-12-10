@@ -141,6 +141,11 @@ def run_search(settings: Settings, output_dir: Path, *, today: date | None = Non
             view.rank_by_fit()
             fit_notes["ranked"] = True
     fit_warnings = [f"Fit notes: {fit_notes['message']}"] if fit_notes.get("message") else []
+    # History keeps each listed posting's fit level, so a closing-soon reminder for one that has
+    # aged out of the search window still has it (delivery.hide_fit_levels uses it).
+    for number, level in view.fits.items():
+        if number in view.history["jobs"]:
+            view.history["jobs"][number]["fit_level"] = level
     files = report_files(config)
     word, excel = output_dir / WORD_NAME, output_dir / EXCEL_NAME
     if WORD_NAME in files:

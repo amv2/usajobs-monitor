@@ -498,6 +498,8 @@ def closing_beyond_window(previous: Mapping[str, Any], numbers: set[str], decisi
             "days_left": (closes - today).days,
             "flags": ["CLOSING SOON", *([status.upper()] if status else [])],
             "your_status": decision_text(decision),
+            # The AI fit level from the last run that listed it, so delivery.hide_fit_levels applies.
+            "ai_level": FIT_LABELS.get(str(entry.get("fit_level") or ""), ""),
             "older_than_search_window": True,
         })
     return sorted(found, key=lambda e: (e["days_left"], e["control_number"]))

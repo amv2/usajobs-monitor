@@ -761,10 +761,14 @@ class RankedRunTests(unittest.TestCase):
         self.assertEqual(first_sentence(""), "")
 
     def test_without_rank_order_is_unchanged_but_fit_is_shown(self):
-        summary, _ = self.run_search()
+        summary, out = self.run_search()
         self.assertNotIn("ranked", summary["fit_notes"])
         self.assertEqual([m["control_number"] for m in summary["matches"]], ["1", "2", "3"])
         self.assertEqual(summary["matches"][1]["ai_fit"], "Strong")
+        # History keeps each level, for closing-soon reminders once a posting ages out of the search window.
+        history = json.loads((out / "usajobs_job_history.json").read_text(encoding="utf-8"))
+        self.assertEqual({n: e.get("fit_level") for n, e in history["jobs"].items()},
+                         {"1": "unlikely", "2": "strong", "3": "stretch"})
 
     def test_rank_config_defaults_off_and_warns_without_fit_notes(self):
         config, warnings = validate_config(BASE)
