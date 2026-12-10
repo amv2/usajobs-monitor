@@ -242,7 +242,9 @@ class RunTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.base = Path(self.temp.name)
+        # Resolved, as the settings resolve their paths: on Windows the temporary folder
+        # can be a short (8.3) name that resolving expands.
+        self.base = Path(self.temp.name).resolve()
         self.folder = self.base / "announcements"
         jobs = [full_posting(111111111, "In This Run")]
         mock.patch.object(api, "search_all_jobs", return_value=(jobs, 1, [])).start()
@@ -329,7 +331,9 @@ class DecideTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.base = Path(self.temp.name)
+        # Resolved, as the settings resolve their paths: on Windows the temporary folder
+        # can be a short (8.3) name that resolving expands.
+        self.base = Path(self.temp.name).resolve()
         self.config = self.base / "usajobs-monitor.toml"
         self.config.write_text('[search]\nlocations = ["Denver, Colorado"]\ntarget_role_keywords = ["budget"]\n')
         self.folder = self.base / "announcements"
