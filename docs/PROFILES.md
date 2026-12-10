@@ -122,7 +122,7 @@ One install can run several searches, for example one for you and one for a spou
 | macOS, Linux | `~/.config/usajobs-monitor/profiles` (or `$XDG_CONFIG_HOME/usajobs-monitor/profiles`) |
 | Windows | `%APPDATA%\usajobs-monitor\profiles` |
 
-Set `USAJOBS_MONITOR_HOME` to use another folder. Then:
+To keep profiles somewhere else, set `USAJOBS_MONITOR_HOME` to a folder: profiles then live in its `profiles` subfolder (`$USAJOBS_MONITOR_HOME/profiles`), not in the folder itself. The Docker image sets it to `/data`. Then:
 
 ```bash
 usajobs-monitor init --profile alex           # writes profiles/alex.toml, reports go to profiles/alex/reports
