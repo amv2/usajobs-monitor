@@ -308,7 +308,7 @@ Each request is a `POST` with `Content-Type: application/json`. Any `2xx` answer
   "message": null,
   "incomplete": false,
   "baseline": false,
-  "settings": {"max_items": 5, "near_misses": "new"},
+  "settings": {"max_items": 5, "near_misses": "new", "hide_fit_levels": []},
   "counts": {
     "jobs_reviewed": 270, "searches": 105, "matches": 2, "target_agency_matches": 1,
     "watch_list": 0, "near_misses": 3, "new_matches": 1, "new_watch_list": 0, "new_near_misses": 0,
@@ -379,9 +379,9 @@ The body is sent as ASCII JSON, so characters such as `—` arrive as `\u2014`; 
 | `message` | For a failed run, the fixed failure notice (never error text); otherwise `null`. |
 | `incomplete` | `true` when some searches failed, so jobs may be missing. |
 | `baseline` | `true` on a run with no earlier history, when nothing can be flagged new. |
-| `settings` | The `delivery.max_items` and `delivery.near_misses` used to pick `postings`. |
+| `settings` | The `delivery.max_items`, `delivery.near_misses` and `delivery.hide_fit_levels` used to pick `postings`. |
 | `counts` | Totals for the whole run, not just the jobs listed: `jobs_reviewed`, `searches`, `matches`, `target_agency_matches`, `watch_list`, `near_misses`, `new_matches`, `new_watch_list`, `new_near_misses`, `closing_soon`, `applications_in_progress`, `dropped`. `null` for a failed run. |
-| `postings` | The jobs the messages list: the first `max_items` matches, watch-list jobs and near misses (near misses only when new, unless `near_misses = "all"`), then any job closing soon that those left out (up to 25). Each job appears once, in that order. |
+| `postings` | The jobs the messages list: the first `max_items` matches, watch-list jobs and near misses (near misses only when new, unless `near_misses = "all"`), then any job closing soon that those left out (up to 25). Each job appears once, in that order. Jobs at a fit level in `hide_fit_levels` are left out, as in the messages; `counts` still include them. |
 | `applications` | Up to 25 applications in progress (`applied`, `interview` or `offer` in your decisions file), longest wait first. Empty when `report.applications = false`. |
 
 Each posting has `control_number`, `title`, `agency`, `location`, `grade` (as the posting shows it, for example `GS-13` or `GS-12 - 13`), `pay_min` and `pay_max` (whole dollars a year; hourly, biweekly and other rates are annualized the way the salary rules compare them, 2,087 hours a year for hourly pay), `close_date` (`YYYY-MM-DD`, the day the announcement shows), `url` (the USAJOBS announcement; any other link is left out), `category` (`match`, `watch` or `near_miss`), `new` (not in the last run), `closing_soon` (closes within `report.closing_soon_days`) and `ai_fit`. `ai_fit` is `null` without [fit notes](AI.md); otherwise `level` is `strong`, `possible`, `stretch` or `unlikely`, `note` is the first sentence of the note, and `main_gap` is the biggest gap it found, or `null`.

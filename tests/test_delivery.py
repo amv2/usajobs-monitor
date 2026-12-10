@@ -698,6 +698,17 @@ class HideFitLevelsTests(DeliveryFixture):
         self.assertIn("3 unlikely fits not shown (see the reports).", content)  # new near misses
         self.assertIn("1 unlikely fit not shown (see the reports).", content)
 
+    def test_webhook_lists_the_same_postings_as_the_messages(self):
+        # #66's document lists what the messages list, so it follows #64's setting too; counts stay whole.
+        self.set_delivery({"webhook": {}, "near_misses": "all", "hide_fit_levels": ["stretch", "unlikely"]})
+        self.assertEqual(self.deliver()["status"], "accepted")
+        body = json.loads(self.http.call_args.args[0].data)
+        self.assertEqual(body["settings"]["hide_fit_levels"], ["stretch", "unlikely"])
+        # (These fixture postings have no control numbers, so the closing-soon copy of Match 0 isn't merged.)
+        self.assertEqual(list(dict.fromkeys(p["title"] for p in body["postings"])),
+                         ["Match 0", "Match 4", "Match 5", "Near 0"])
+        self.assertEqual((body["counts"]["matches"], body["counts"]["near_misses"]), (6, 9))
+
     def test_a_section_with_every_posting_hidden_keeps_its_count(self):
         self.summary["matches"] = [dict(m, ai_level="Unlikely", your_status="") for m in self.summary["matches"]]
         self.summary["closing_soon_jobs"] = []
@@ -740,7 +751,7 @@ class GenericWebhookTests(DeliveryFixture):
         self.assertIsNotNone(datetime.fromisoformat(body["generated_at"]).utcoffset())
         self.assertEqual(body["counts"]["jobs_reviewed"], 270)
         self.assertEqual(body["counts"]["matches"], 1)
-        self.assertEqual(body["settings"], {"max_items": 5, "near_misses": "new"})
+        self.assertEqual(body["settings"], {"max_items": 5, "near_misses": "new", "hide_fit_levels": []})
         self.assertEqual(body["postings"][0]["url"], "https://www.usajobs.gov/job/123456789")
         self.assertEqual(self.ledger("webhook")["status"], "accepted")
         self.assertEqual(self.deliver()["status"], "already_accepted")
@@ -803,7 +814,7 @@ class GenericWebhookTests(DeliveryFixture):
         _, body = self.sent()
         self.assertEqual([p["title"] for p in body["postings"] if p["category"] == "near_miss"],
                          ["Old near", "New near"])
-        self.assertEqual(body["settings"], {"max_items": 2, "near_misses": "all"})
+        self.assertEqual(body["settings"], {"max_items": 2, "near_misses": "all", "hide_fit_levels": []})
 
     def test_untrusted_links_and_missing_values_are_null(self):
         self.summary["matches"][0].update(url="https://evil.example/job/1", close_date="soon", grade="Not listed",
@@ -957,6 +968,8 @@ class RunnerDeliveryTests(DeliveryFixture):
         self.assertIn("HTTP 401", detail)
         content = json.loads(self.http.call_args.args[0].data)["content"]
         self.assertIn("run failed", content)
+        # The run id holds the start time (a run at 04:01 UTC has "T0401"), so it is left out of the check.
+        content = content.replace(f"Run: {Path(outcome['run_directory']).name}", "")
         for leaked in ("401", "Unauthorized", "USAJOBS_API_KEY", "4 of 4"):
             self.assertNotIn(leaked, content)
 

@@ -64,6 +64,7 @@ class Digest:
     # How it was built, for channels that send the run's data rather than this text.
     max_items: int = 5
     near_misses: str = "new"
+    hide_fit_levels: tuple[str, ...] = ()
     preview: bool = False
 
 
@@ -422,7 +423,8 @@ def build_digest(manifest: dict, summary: dict, finished: datetime, *, max_items
         subject = f"PREVIEW — {subject}"
         paragraphs.insert(0, "Local preview only. This message has not been sent.")
     return Digest(subject, manifest["status"] == "ok", manifest["run_id"], finished, paragraphs, sections,
-                  max_items=max_items, near_misses=near_misses, preview=preview)
+                  max_items=max_items, near_misses=near_misses,
+                  hide_fit_levels=tuple(level for level in FIT_LABELS if level in hide_fit_levels), preview=preview)
 
 
 def plain_text(digest: Digest, note: str = "") -> str:
@@ -584,9 +586,11 @@ def _posting(entry: dict, category: str) -> dict:
     }
 
 
-def _postings(summary: dict, max_items: int, near_misses: str) -> list[dict]:
+def _postings(summary: dict, max_items: int, near_misses: str, hide_fit_levels: Collection[str] = ()) -> list[dict]:
     """The postings the messages list: each list's first ``max_items`` (near misses only when
-    new, unless ``near_misses`` is "all"), then any posting closing soon that those left out."""
+    new, unless ``near_misses`` is "all"), then any posting closing soon that those left out.
+    As in the messages, postings at a level in ``hide_fit_levels`` are left out first."""
+    levels = frozenset(hide_fit_levels)
     chosen: list[dict] = []
     seen: set[str] = set()
 
@@ -601,9 +605,9 @@ def _postings(summary: dict, max_items: int, near_misses: str) -> list[dict]:
         entries = _entries(summary, key)
         if key == "top_near_misses" and near_misses != "all":
             entries = [e for e in entries if "NEW" in _flags(e)]
-        for entry in entries[:max_items]:
+        for entry in _shown(entries, levels)[0][:max_items]:
             add(entry, category)
-    for entry in _entries(summary, "closing_soon_jobs")[:CLOSING_SOON_LIMIT]:
+    for entry in _shown(_entries(summary, "closing_soon_jobs"), levels)[0][:CLOSING_SOON_LIMIT]:
         if entry.get("list") in CATEGORIES.values():
             add(entry, entry["list"])
     return chosen
@@ -645,7 +649,8 @@ def run_document(digest: Digest, manifest: dict, summary: dict, *, profile: str 
         "message": None,
         "incomplete": False,
         "baseline": False,
-        "settings": {"max_items": digest.max_items, "near_misses": digest.near_misses},
+        "settings": {"max_items": digest.max_items, "near_misses": digest.near_misses,
+                     "hide_fit_levels": list(digest.hide_fit_levels)},
         "counts": None,
         "postings": [],
         "applications": [],
@@ -673,7 +678,7 @@ def run_document(digest: Digest, manifest: dict, summary: dict, *, profile: str 
             "applications_in_progress": len(applications),
             "dropped": len(_entries(summary, "dropped_since_last_run")),
         },
-        postings=_postings(summary, digest.max_items, digest.near_misses),
+        postings=_postings(summary, digest.max_items, digest.near_misses, digest.hide_fit_levels),
         applications=[_application(e) for e in applications[:APPLICATIONS_LIMIT]],
     )
     return document
