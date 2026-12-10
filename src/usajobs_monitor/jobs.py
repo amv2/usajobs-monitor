@@ -105,22 +105,34 @@ def _amount(raw: Any) -> float | None:
     return value if value > 0 else None
 
 
+def _annual_amounts(job: dict[str, Any], key: str) -> list[float]:
+    """Each pay band's ``MinimumRange`` or ``MaximumRange`` as an annual amount, skipping blanks."""
+    amounts: list[float] = []
+    for band in job.get("PositionRemuneration", []) or []:
+        if not isinstance(band, dict):
+            continue
+        amount = _amount(band.get(key))
+        if amount is None:
+            continue
+        rate = str(band.get("RateIntervalCode") or "").strip().upper()
+        amounts.append(amount * ANNUAL_MULTIPLIERS.get(rate, 1.0))
+    return amounts
+
+
 def salary_upper(job: dict[str, Any]) -> float | None:
     """The highest posted pay as an annual amount, or None when no pay is posted.
 
     Hourly, daily, weekly, biweekly and monthly bands are annualized so they can be
     compared with the annual salary floors. Missing pay is not $0: callers must decide
     what an unknown salary means."""
-    maximums: list[float] = []
-    for band in job.get("PositionRemuneration", []) or []:
-        if not isinstance(band, dict):
-            continue
-        amount = _amount(band.get("MaximumRange"))
-        if amount is None:
-            continue
-        rate = str(band.get("RateIntervalCode") or "").strip().upper()
-        maximums.append(amount * ANNUAL_MULTIPLIERS.get(rate, 1.0))
+    maximums = _annual_amounts(job, "MaximumRange")
     return max(maximums) if maximums else None
+
+
+def salary_lower(job: dict[str, Any]) -> float | None:
+    """The lowest posted pay as an annual amount, or None when no minimum is posted."""
+    minimums = _annual_amounts(job, "MinimumRange")
+    return min(minimums) if minimums else None
 
 
 def salary_display(job: dict[str, Any]) -> str:
@@ -230,11 +242,22 @@ def job_id(job: dict[str, Any]) -> str:
     return str(job.get("PositionID") or job.get("PositionTitle") or "")
 
 
-def close_date(job: dict[str, Any]) -> date | None:
+def day_of(value: Any) -> date | None:
+    """The calendar day of a USAJOBS timestamp ("2026-11-30T23:59:59.9970"), or None. The time is
+    dropped, not converted, so the day is the one the announcement shows."""
     try:
-        return date.fromisoformat(str(job.get("ApplicationCloseDate") or "").partition("T")[0])
+        return date.fromisoformat(str(value or "").partition("T")[0])
     except ValueError:
         return None
+
+
+def close_date(job: dict[str, Any]) -> date | None:
+    return day_of(job.get("ApplicationCloseDate"))
+
+
+def open_date(job: dict[str, Any]) -> date | None:
+    """The day the announcement opened to applications."""
+    return day_of(job.get("PublicationStartDate") or job.get("PositionStartDate"))
 
 
 def location_display(job: dict[str, Any]) -> str:

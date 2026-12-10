@@ -495,12 +495,14 @@ class HistoryAndDecisionTests(unittest.TestCase):
 
 
 class ResumeNoteTests(unittest.TestCase):
-    def test_note_counts_files_and_omits_paths(self):
+    def test_only_ai_comparisons_are_noted(self):
         from pathlib import Path
-        note = reports.resume_note([Path("/private/resumes/a.pdf"), Path("/private/resumes/b.pdf")])
-        self.assertIn("2 on file", note)
+        resumes = [Path("/private/resumes/a.pdf"), Path("/private/resumes/b.pdf")]
+        self.assertEqual(reports.resume_note(resumes), "")
+        self.assertEqual(reports.resume_note([]), "")
+        note = reports.resume_note(resumes, 3)
+        self.assertIn("the AI compared your resumes with 3 postings", note)
         self.assertNotIn("/private", note)
-        self.assertIn("none found", reports.resume_note([]))
 
 if __name__ == "__main__":
     unittest.main()

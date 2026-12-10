@@ -13,11 +13,12 @@ version = 1
 # Relative paths resolve against this file's folder.
 reports_dir    = "reports"              # briefing, tracker, last_run.json, history
 decisions_file = "job_decisions.csv"    # your applied / interview / not_interested / ... marks
-resume_folder  = ""                     # optional; PDFs here are listed in the briefing
+resume_folder  = ""                     # optional; your resumes, for the AI fit notes (see [ai] in the docs)
 
 [profile]
 current_agency       = "Department of Example"   # "" if you are not a federal employee
 current_agency_terms = ["Department of Example", "DOE-X"]  # how postings name your agency
+# current_salary     = 120000   # optional: your annual pay; reports then show each job's raise at its top pay
 
 [search]
 locations           = ["Washington, District of Columbia", "Arlington, Virginia", "Bethesda, Maryland"]

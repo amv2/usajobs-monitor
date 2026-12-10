@@ -270,9 +270,13 @@ def validate_config(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
     check.string(paths, "resume_folder", "paths", "")
 
     profile = check.section(config, "profile")
-    check.unknown(profile, "profile", {"current_agency", "current_agency_terms"})
+    check.unknown(profile, "profile", {"current_agency", "current_agency_terms", "current_salary"})
     check.string(profile, "current_agency", "profile", "")
     check.strings(profile, "current_agency_terms", "profile", [])
+    check.number(profile, "current_salary", "profile", None)
+    if type(profile.get("current_salary")) in (int, float) and profile["current_salary"] == 0:
+        check.error("profile.current_salary", "expected your annual salary in dollars, above 0; leave it out to turn "
+                    "the pay comparison off")
 
     search = check.section(config, "search")
     check.unknown(search, "search", {"locations", "radius_miles", "include_remote_jobs", "date_posted_days",
@@ -817,6 +821,11 @@ def load_settings(path: Path | str, env: Mapping[str, str] | None = None, *,
 
 def current_agency_terms(config: Mapping[str, Any]) -> list[str]:
     return list(config["profile"]["current_agency_terms"])
+
+
+def current_salary(config: Mapping[str, Any]) -> float | None:
+    """Your annual salary from ``profile.current_salary``, or None when the pay comparison is off."""
+    return (config.get("profile") or {}).get("current_salary") or None
 
 
 def scoring(config: Mapping[str, Any]) -> dict[str, float]:

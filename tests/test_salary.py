@@ -3,7 +3,9 @@
 import unittest
 
 from usajobs_monitor import review, tracking
-from usajobs_monitor.jobs import salary_display, salary_upper
+from datetime import date
+
+from usajobs_monitor.jobs import close_date, open_date, salary_display, salary_lower, salary_upper
 from usajobs_monitor.reasons import Code
 
 from support import validated
@@ -34,9 +36,25 @@ class SalaryUpperTests(unittest.TestCase):
         self.assertEqual(salary_upper(job([{"MaximumRange": "5,000", "RateIntervalCode": "BW"}])), 130000)
         self.assertEqual(salary_upper(job([{"MaximumRange": "150000", "RateIntervalCode": "PA"}])), 150000)
 
+    def test_lowest_minimum_is_annualized_too(self):
+        bands = [{"MinimumRange": "40.00", "MaximumRange": "50.00", "RateIntervalCode": "PH"},
+                 {"MinimumRange": "90,000", "MaximumRange": "120000", "RateIntervalCode": "PA"}]
+        self.assertEqual(salary_lower(job(bands)), 40 * 2087)
+        self.assertEqual(salary_upper(job(bands)), 120000)
+        for bands in ([], [{"MinimumRange": "", "MaximumRange": "100000"}], [{"MinimumRange": "0"}]):
+            self.assertIsNone(salary_lower({"PositionRemuneration": bands}), bands)
+
     def test_display_tolerates_text(self):
         self.assertEqual(salary_display(job([{"MinimumRange": "N/A", "MaximumRange": "100", "RateIntervalCode": "PA"}])),
                          "$0 - $100 PA")
+
+
+class PostingDateTests(unittest.TestCase):
+    def test_open_and_close_days_drop_the_time(self):
+        posting = {"PublicationStartDate": "2026-11-02T00:00:00.0000", "ApplicationCloseDate": "2026-11-30T23:59:59.9970"}
+        self.assertEqual((open_date(posting), close_date(posting)), (date(2026, 11, 2), date(2026, 11, 30)))
+        self.assertEqual(open_date({"PositionStartDate": "2026-11-03"}), date(2026, 11, 3))
+        self.assertEqual((open_date({}), close_date({"ApplicationCloseDate": "next week"})), (None, None))
 
 
 class MissingSalaryReviewTests(unittest.TestCase):
