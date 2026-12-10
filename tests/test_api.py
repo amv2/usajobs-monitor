@@ -69,6 +69,12 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(request.get_header("User-agent"), "e@example.com")
         self.assertNotIn("Remuneration", request.full_url)
 
+    def test_date_posted_zero_is_sent(self):
+        # 0 is a valid DatePosted, not an empty value to leave out.
+        with mock.patch.object(api, "urlopen", return_value=ok()) as urlopen:
+            api.fetch_usajobs({"Keyword": "budget", "DatePosted": 0}, "e@example.com", "key")
+        self.assertIn("DatePosted=0", urlopen.call_args.args[0].full_url)
+
 
 class NoRedirectTests(unittest.TestCase):
     def test_redirect_is_an_error_and_the_key_never_follows(self):

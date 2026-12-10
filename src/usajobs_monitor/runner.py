@@ -187,10 +187,12 @@ def run_search(settings: Settings, output_dir: Path, *, today: date | None = Non
 
 
 def closing_soon_entries(view: RunView) -> list[dict]:
-    """Every listed posting that closes within the window, soonest first. Delivery
-    leads with these, so a deadline is not hidden by the per-section limit."""
-    return [{**summary_entry(r, view), "list": name, "days_left": view.closing_days[job_id(r.job)]}
-            for r, name in view.closing_soon()]
+    """Every listed posting that closes within the window, soonest first, with those older
+    than the search window (``older_than_search_window``) after listed ones closing the same
+    day. Delivery leads with these, so a deadline is not hidden by the per-section limit."""
+    listed = [{**summary_entry(r, view), "list": name, "days_left": view.closing_days[job_id(r.job)]}
+              for r, name in view.closing_soon()]
+    return sorted(listed + [dict(entry) for entry in view.closing_from_history], key=lambda e: e["days_left"])
 
 
 def _add_report_paths(summary: dict, folder: Path) -> None:

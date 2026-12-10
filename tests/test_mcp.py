@@ -63,6 +63,16 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(fetch.call_args.args[0]["Keyword"], "budget analyst")
         self.assertEqual((len(out["results"]), out["truncated"]), (1, True))
 
+    def test_search_days_must_be_in_the_usajobs_range(self):
+        with self.fetch(job("2")) as fetch:
+            tools.search_jobs(self.settings, days=60)
+        self.assertEqual(fetch.call_args.args[0]["DatePosted"], 60)
+        for days in (-1, 61):
+            with self.fetch() as fetch, self.assertRaises(tools.ToolInputError) as caught:
+                tools.search_jobs(self.settings, days=days)
+            self.assertIn("0 to 60", str(caught.exception))
+            fetch.assert_not_called()
+
     def test_hidden_decisions_are_respected(self):
         self.settings.decisions_path.write_text("control_number,status,note\n2,not_interested,\n")
         with self.fetch(job("2")):

@@ -256,6 +256,18 @@ def incomplete_text(failed: list[str]) -> str:
             "reported as dropped. The next run searches them again.")
 
 
+def decision_text(decision: Mapping[str, str] | None) -> str:
+    """Your decision with its note and application date, "applied (GS-14; applied 2026-09-01)", or ""."""
+    if not decision:
+        return ""
+    label = status_label(decision["status"])
+    details = [decision["note"]] if decision.get("note") else []
+    # Kept after an application ends (rejected, withdrawn, cancelled), so the history stays complete.
+    if decision.get("applied_on"):
+        details.append(f"applied {decision['applied_on']}")
+    return f"{label} ({'; '.join(details)})" if details else label
+
+
 @dataclass
 class RunView:
     matches: list[ReviewResult]
@@ -283,6 +295,9 @@ class RunView:
     # Days until each CLOSING SOON posting closes (0 = closes today).
     closing_days: dict[str, int] = field(default_factory=dict)
     closing_soon_days: int = CLOSING_SOON_DAYS
+    # CLOSING SOON postings from earlier runs that are older than the search window, so not in
+    # this run's results (see ``closing_beyond_window``), soonest first.
+    closing_from_history: list[dict[str, Any]] = field(default_factory=list)
     # Searches that failed after their retries; non-empty means an incomplete run.
     failed_searches: list[str] = field(default_factory=list)
     # Your applications (see ``applications``), empty when report.applications is off.
@@ -325,21 +340,14 @@ class RunView:
         return ", ".join(self.flags.get(job_id(result.job), []))
 
     def your_status(self, result: ReviewResult) -> str:
-        decision = self.decisions.get(job_id(result.job))
-        if not decision:
-            return ""
-        label = status_label(decision["status"])
-        details = [decision["note"]] if decision["note"] else []
-        # Kept after an application ends (rejected, withdrawn, cancelled), so the history stays complete.
-        if decision.get("applied_on"):
-            details.append(f"applied {decision['applied_on']}")
-        return f"{label} ({'; '.join(details)})" if details else label
+        return decision_text(self.decisions.get(job_id(result.job)))
 
     def new_count(self, items: list[ReviewResult]) -> int:
         return sum("NEW" in self.flags.get(job_id(r.job), []) for r in items)
 
     def closing_soon(self) -> list[tuple[ReviewResult, str]]:
-        """Listed postings flagged CLOSING SOON with the list each is on, soonest first."""
+        """Listed postings flagged CLOSING SOON with the list each is on, soonest first.
+        Postings older than the search window are in ``closing_from_history``."""
         seen: set[str] = set()
         found = []
         for name, items in (("match", self.matches), ("watch", self.watch), ("near_miss", self.near)):
@@ -351,11 +359,73 @@ class RunView:
         return sorted(found, key=lambda pair: self.closing_days[job_id(pair[0].job)])
 
     def closing_soon_count(self) -> int:
-        return len(self.closing_soon())
+        return len(self.closing_soon()) + len(self.closing_from_history)
 
     def active_applications(self) -> list[dict[str, Any]]:
         """Applications in progress, longest wait first."""
         return [app for app in self.applications if app["active"]]
+
+
+# Lists whose postings are reported dropped when they leave the results.
+REPORTED_LISTS = ("match", "watch", "near_miss")
+# Lists that keep their CLOSING SOON alert once a posting is older than the search window,
+# along with postings you marked watching.
+CLOSING_HISTORY_LISTS = ("match", "watch")
+
+
+def _day(value: Any) -> date | None:
+    """The date an ISO date or USAJOBS timestamp ("2026-11-30T23:59:59.9970") starts with, or None."""
+    try:
+        return date.fromisoformat(str(value or "").partition("T")[0])
+    except ValueError:
+        return None
+
+
+def open_beyond_window(entry: Mapping[str, Any], today: date, posted_days: int | None) -> bool:
+    """Whether a posting from history that is missing from this run's results is still open and
+    left them only because it is older than the search window (``search.date_posted_days``).
+
+    Its recorded close date must not have passed. One that left while still inside the window
+    was taken down or no longer fits the searches, so it is reported dropped as before. History
+    written before posting dates were recorded has none; there a future close date is enough."""
+    closes = _day(entry.get("close_date"))
+    if closes is None or closes < today:
+        return False
+    posted = _day(entry.get("posted_date"))
+    if posted is None or posted_days is None:
+        return True
+    # A day early, since the search's cut-off time of day and time zone aren't documented.
+    return (today - posted).days >= posted_days - 1
+
+
+def closing_beyond_window(previous: Mapping[str, Any], numbers: set[str], decisions: dict[str, dict[str, str]],
+                          today: date, window: int) -> list[dict[str, Any]]:
+    """CLOSING SOON entries, soonest first, for postings in ``numbers`` (still open, but older than
+    the search window) that close within ``window`` days: matches, watch-list postings, and any
+    you marked watching. As for listed postings, an application in progress needs no reminder,
+    and postings you hid stay hidden. Each entry holds what history recorded about the posting."""
+    found = []
+    for number in numbers:
+        entry = previous[number]
+        decision = decisions.get(number)
+        status = decision["status"] if decision else ""
+        closes = _day(entry.get("close_date"))
+        if (closes is None or (closes - today).days > window or status in ACTIVE_STATUSES | HIDDEN_STATUSES
+                or (entry.get("list") not in CLOSING_HISTORY_LISTS and status != "watching")):
+            continue
+        found.append({
+            "control_number": number,
+            "title": str(entry.get("title") or ""),
+            "agency": str(entry.get("agency") or ""),
+            "url": str(entry.get("url") or ""),
+            "close_date": str(entry.get("close_date") or ""),
+            "list": str(entry.get("list") or ""),
+            "days_left": (closes - today).days,
+            "flags": ["CLOSING SOON", *([status.upper()] if status else [])],
+            "your_status": decision_text(decision),
+            "older_than_search_window": True,
+        })
+    return sorted(found, key=lambda e: (e["days_left"], e["control_number"]))
 
 
 def build_view(results: list[ReviewResult], config: dict[str, Any], history: dict[str, Any] | None,
@@ -366,6 +436,10 @@ def build_view(results: list[ReviewResult], config: dict[str, Any], history: dic
     ``failed_searches`` marks an incomplete run: postings those searches would have
     found are missing, so nothing is reported dropped, and the last run's postings
     carry its marker forward so the next full run can still report them dropped.
+
+    A posting older than ``search.date_posted_days`` leaves the results while it is
+    still open. It is not reported dropped until its recorded close date passes, and
+    a match, watch-list posting or one you marked watching still gets CLOSING SOON.
     """
     partial = bool(failed_searches)
     hidden_ids = {number for number, d in decisions.items() if d["status"] in HIDDEN_STATUSES}
@@ -410,15 +484,16 @@ def build_view(results: list[ReviewResult], config: dict[str, Any], history: dic
 
     current_ids = {job_id(r.job) for r in results}
     previous_marker = (history or {}).get("run_marker")
+    # Missing from this run only because they are older than the search window: still open.
+    posted_days = (config.get("search") or {}).get("date_posted_days")
+    still_open = {number for number, entry in previous.items()
+                  if number not in current_ids and open_beyond_window(entry, today, posted_days)}
     dropped = []
     for number, entry in previous.items():
-        if (not partial and number not in current_ids and entry.get("list") in ("match", "watch", "near_miss")
+        if (not partial and number not in current_ids and number not in still_open
+                and entry.get("list") in REPORTED_LISTS
                 and entry.get("last_seen_run") == previous_marker and number not in hidden_ids):
-            closes = None
-            try:
-                closes = date.fromisoformat(str(entry.get("close_date") or "").partition("T")[0])
-            except ValueError:
-                pass
+            closes = _day(entry.get("close_date"))
             dropped.append({**{k: entry.get(k, "") for k in ("title", "agency", "list", "close_date", "url")},
                             "control_number": number,
                             "reason": "closed" if closes is not None and closes < today else "no longer listed"})
@@ -427,12 +502,15 @@ def build_view(results: list[ReviewResult], config: dict[str, Any], history: dic
     for number, entry in previous.items():
         if number in current_ids:
             continue
-        try:
-            last_seen = date.fromisoformat(str(entry.get("last_seen", "")))
-        except ValueError:
+        last_seen = _day(entry.get("last_seen"))
+        if last_seen is None:
             continue
-        if (today - last_seen).days <= HISTORY_KEEP_DAYS:
-            if partial and entry.get("last_seen_run") == previous_marker:
+        # Carry the marker forward so a later full run can still report the posting dropped:
+        # after an incomplete run, or while it is open but older than the search window,
+        # which keeps it in history until its close date passes.
+        tracked = entry.get("last_seen_run") == previous_marker and (partial or number in still_open)
+        if (today - last_seen).days <= HISTORY_KEEP_DAYS or (tracked and number in still_open):
+            if tracked:
                 entry = {**entry, "last_seen_run": run_marker}
             jobs[number] = entry
     for r in results:
@@ -445,6 +523,8 @@ def build_view(results: list[ReviewResult], config: dict[str, Any], history: dic
             "title": str(r.job.get("PositionTitle", "")),
             "agency": str(r.job.get("OrganizationName", "")),
             "close_date": str(r.job.get("ApplicationCloseDate", "")),
+            # Tells a posting that aged out of the search window from one taken down early.
+            "posted_date": str(r.job.get("PublicationStartDate", "")),
             "url": job_url(r.job),
         }
     new_history = {"version": 1, "run_marker": run_marker, "updated": today.isoformat(), "jobs": jobs}
@@ -452,6 +532,7 @@ def build_view(results: list[ReviewResult], config: dict[str, Any], history: dic
     apps = applications(decisions, today, jobs, in_run) if config["report"]["applications"] else []
     return RunView(matches, watch, near, hidden, dropped, flags, decisions, baseline, new_history,
                    closing_days=closing_days, closing_soon_days=window,
+                   closing_from_history=closing_beyond_window(previous, still_open, decisions, today, window),
                    failed_searches=list(failed_searches or []), applications=apps)
 
 

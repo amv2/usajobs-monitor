@@ -57,6 +57,9 @@ DEFAULT_SCORING = {
 DEFAULT_REPORT_TITLE = "USAJOBS Job Monitor"
 CLOSING_SOON_DAYS = 3  # report.closing_soon_days: flag postings closing within this many days
 KEEP_RUNS = 0  # report.keep_runs: run folders to keep in reports/runs; 0 keeps every one
+# search.date_posted_days is sent to USAJOBS as DatePosted, which accepts 0 to 60.
+DATE_POSTED_DAYS = 14
+MAX_DATE_POSTED_DAYS = 60
 REPORT_FORMATS = ("docx", "xlsx", "html", "csv")
 DEFAULT_REPORT_FORMATS = ("docx", "xlsx")
 
@@ -322,7 +325,11 @@ def validate_config(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
     check.strings(search, "locations", "search", None, required=True)
     check.number(search, "radius_miles", "search", 25, integer=True)
     check.boolean(search, "include_remote_jobs", "search", False)
-    check.number(search, "date_posted_days", "search", 14, integer=True)
+    check.number(search, "date_posted_days", "search", DATE_POSTED_DAYS, integer=True)
+    days = search.get("date_posted_days")
+    if isinstance(days, int) and not isinstance(days, bool) and days > MAX_DATE_POSTED_DAYS:
+        check.error("search.date_posted_days",
+                    f"expected 0 to {MAX_DATE_POSTED_DAYS}, the range the USAJOBS search accepts")
     check.number(search, "salary_query_floor", "search", 0)
     check.strings(search, "target_role_keywords", "search", None, required=True)
     check.strings(search, "search_only_keywords", "search", [])

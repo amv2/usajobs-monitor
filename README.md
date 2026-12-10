@@ -576,7 +576,7 @@ Good habits:
 3. Remove duplicates across searches by control number.
 4. Review each job: hiring-path eligibility, temporary appointment, executive pay plan or title, occupation fit, excluded series, target role signal, and salary. Each failed check is recorded with a reason.
 5. Sort jobs into matches, watch list and near misses, and score the matches.
-6. Compare with the last run's history to flag NEW, CLOSING SOON and dropped jobs, and hide anything you marked not interested.
+6. Compare with the last run's history to flag NEW, CLOSING SOON and dropped jobs, and hide anything you marked not interested. A job older than `search.date_posted_days` leaves the search results while it is still open, so it stays tracked from history until its close date passes.
 7. Write the reports into a fresh run folder, validate them, record file hashes in a manifest, and only then publish them to `paths.reports_dir`.
 8. Deliver to each configured channel after checking the reports still match the manifest's hashes, and record each channel's result in the run folder.
 9. With `report.keep_runs` set, delete the oldest run folders beyond it, keeping any whose delivery is pending or failed.

@@ -31,8 +31,8 @@ from .config import current_salary, target_label
 from .presets import preset_labels
 from .reasons import code_of
 from .review import SENIOR_EXECUTIVE_PAY_PLANS, ReviewResult, applicant_label, target_agency_hit
-from .tracking import (FIT_LABELS, STALE_DAYS, RunView, application_text, baseline_text, incomplete_text,
-                       near_miss_reason_text, status_label, watch_list_label)
+from .tracking import (FIT_LABELS, STALE_DAYS, RunView, application_text, baseline_text, closes_in_text,
+                       incomplete_text, near_miss_reason_text, status_label, watch_list_label)
 
 WORD_NAME = "usajobs_briefing.docx"
 EXCEL_NAME = "usajobs_tracker.xlsx"
@@ -228,6 +228,17 @@ def add_job_paragraph(doc: Any, result: ReviewResult, view: RunView, *, reason: 
 
 
 APPLICATIONS_NOTE = "Applications in progress from your decisions file, longest wait first."
+CLOSING_HISTORY_NOTE = ("Posted more than search.date_posted_days days ago, so this run's search no longer returns "
+                        "them. They are still open until the close date an earlier run saw.")
+WAS_LISTED = {"match": "match", "watch": "watch list", "near_miss": "near miss"}
+
+
+def closing_history_text(entry: dict[str, Any]) -> str:
+    """"closes Fri Nov 27; match" for a CLOSING SOON posting older than the search window,
+    with your status when you marked it watching."""
+    closes = date.fromisoformat(entry["close_date"].partition("T")[0])
+    parts = [closes_in_text(entry["days_left"], closes), WAS_LISTED.get(entry["list"], ""), entry["your_status"]]
+    return "; ".join(part for part in parts if part)
 
 
 def add_application_paragraph(doc: Any, app: dict[str, Any]) -> None:
@@ -317,6 +328,12 @@ def write_word(path: Path, results: list[ReviewResult], config: dict[str, Any], 
     for result in view.near:
         add_job_paragraph(doc, result, view, reason=near_miss_reason_text(result), show_score=True,
                           current_pay=current_pay)
+
+    if view.closing_from_history:
+        doc.add_heading("Closing Soon, Older Than the Search Window", level=1)
+        doc.add_paragraph(CLOSING_HISTORY_NOTE)
+        for entry in view.closing_from_history:
+            doc.add_paragraph(f"{entry['title']} ({entry['agency']}): {closing_history_text(entry)}. {entry['url']}")
 
     if view.dropped:
         doc.add_heading("Dropped Since Last Run", level=1)
@@ -678,6 +695,16 @@ def _html_application(app: dict[str, Any]) -> str:
     return "".join(parts)
 
 
+def _html_closing_history(entry: dict[str, Any]) -> str:
+    """One line for a CLOSING SOON posting older than the search window, with its link."""
+    esc = html.escape
+    link = _safe_link(entry["url"])
+    return (f'<p style="{HTML_STYLE["fact"]}">{esc(entry["title"])} ({esc(entry["agency"])}): '
+            f'{esc(closing_history_text(entry))}'
+            + (f' · <a style="{HTML_STYLE["link"]}" href="{esc(link, quote=True)}">View on USAJOBS</a>' if link else "")
+            + "</p>")
+
+
 def write_html(path: Path, results: list[ReviewResult], config: dict[str, Any], calls: int, view: RunView,
                decisions_name: str, now: datetime | None = None) -> None:
     """A self-contained HTML digest of the whole run, readable in any browser or mail client."""
@@ -718,6 +745,9 @@ def write_html(path: Path, results: list[ReviewResult], config: dict[str, Any], 
     section("Near misses", "Excluded only for salary, eligibility route, or appointment type.",
             [_html_job(r, view, near_miss_reason_text(r), current_pay) for r in view.near],
             "No near-miss postings met the reporting threshold.")
+    if view.closing_from_history:
+        section("Closing soon, older than the search window", CLOSING_HISTORY_NOTE,
+                [_html_closing_history(e) for e in view.closing_from_history], "")
     if view.dropped:
         section("Dropped since last run", "", [_html_dropped(e) for e in view.dropped], "")
     if view.active_applications():
