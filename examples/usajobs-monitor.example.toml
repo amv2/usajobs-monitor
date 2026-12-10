@@ -116,6 +116,7 @@ formats = ["html", "csv"]   # also "docx" (Word briefing) and "xlsx" (Excel trac
 # webhook URLs, ntfy topic) come only from environment variables; see the README.
 # [delivery]
 # notify_on_failure = true      # short notice, no attachments, when a run fails
+# hide_fit_levels = ["unlikely"]  # leave these AI fit levels out of messages (reports keep them)
 #
 # [delivery.email]
 # smtp_host    = "smtp.example.com"

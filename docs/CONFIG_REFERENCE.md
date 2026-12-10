@@ -178,6 +178,9 @@ Optional. Each `[delivery.<channel>]` table you add turns that channel on; with 
 | `timeout_seconds` | `30` | 1 to 120, per connection. |
 | `max_items` | `5` | 1 to 25. Jobs listed per section (matches, watch list, new near misses). Chat messages also stop at the service's length limit and say how many more are in the reports. |
 | `near_misses` | `"new"` | `"new"` lists only near misses that are new since the last run. `"all"` lists the top near misses every run (best AI fit first when `ai.rank` is on), so the AI notes reach you without opening a report. |
+| `hide_fit_levels` | `[]` | AI fit levels to leave out of delivered messages: any of `"strong"`, `"possible"`, `"stretch"`, `"unlikely"`. Each list says how many it left out, for example "4 unlikely fits not shown (see the reports)", and the subject line and counts still include them. The reports and `usajobs_last_run.json` keep every posting. A posting you recorded a decision for (watching, applied, ...) is always listed, and so is one without a fit level. Needs `ai.fit_notes = true`. |
+
+When fit notes could not be written for some postings (for example, the Claude CLI is signed out) or the run recorded warnings, the message opens with a line saying so, such as "Fit notes: 7 of 8 could not be written (...)" or "1 warning: ...". Folder paths in those lines are cut to the last name. Every warning is also in `usajobs_last_run.json`, and `search` prints them.
 
 ### `[delivery.email]`
 

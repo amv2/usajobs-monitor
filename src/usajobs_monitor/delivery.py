@@ -636,7 +636,8 @@ def deliver(run_dir: Path, settings: Settings, *, env: Mapping[str, str] | None 
         run = validated_run(run_dir)
         digest = build_digest(run.manifest, run.summary, run.finished,
                               max_items=options["max_items"],
-                              near_misses=options["near_misses"], preview=dry_run)
+                              near_misses=options["near_misses"],
+                              hide_fit_levels=options["hide_fit_levels"], preview=dry_run)
         if dry_run:
             folder = run.path / PREVIEW_DIR
             folder.mkdir(exist_ok=True)

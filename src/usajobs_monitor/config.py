@@ -122,6 +122,7 @@ AI_PROVIDER_PATH = r"[A-Za-z_][\w.]*:[A-Za-z_]\w*"  # or "package.module:factory
 AI_ALLOW_ENV = "USAJOBS_ALLOW_AI_PROVIDER"
 AI_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 AI_LISTS = ("matches", "watch_list", "near_misses")
+AI_FIT_LEVELS = ("strong", "possible", "stretch", "unlikely")  # fit.FIT_LEVELS, best first
 AI_RESUME_CHOICES = ("all", "match")  # see resume_choice.py
 DEFAULT_AI_MODEL = "claude-opus-5-5"
 DEFAULT_AI_KEY_ENV = "ANTHROPIC_API_KEY"
@@ -540,9 +541,16 @@ def _check_delivery(check: _Checker, config: dict[str, Any]) -> None:
     after environment overrides, by ``delivery.check_channels``."""
     delivery = check.section(config, "delivery")
     check.unknown(delivery, "delivery", {"notify_on_failure", "max_attempts", "timeout_seconds",
-                                         "max_items", "near_misses", *DELIVERY_CHANNELS})
+                                         "max_items", "near_misses", "hide_fit_levels", *DELIVERY_CHANNELS})
     check.boolean(delivery, "notify_on_failure", "delivery", True)
     check.string(delivery, "near_misses", "delivery", "new", choices=("new", "all"))
+    # Messages leave out postings the AI rated at these levels; the reports keep them.
+    check.strings(delivery, "hide_fit_levels", "delivery", [])
+    levels = delivery["hide_fit_levels"]
+    for index, level in enumerate(levels if isinstance(levels, list) else []):
+        if isinstance(level, str) and level not in AI_FIT_LEVELS:
+            check.error(f"delivery.hide_fit_levels[{index}]",
+                        "expected one of " + ", ".join(f'"{name}"' for name in AI_FIT_LEVELS))
     for key, default, low, high in (("max_attempts", 3, 1, 5), ("timeout_seconds", 30, 1, 120),
                                     ("max_items", 5, 1, 25)):
         check.number(delivery, key, "delivery", default, integer=True)
@@ -677,6 +685,9 @@ def _check_ai(check: _Checker, config: dict[str, Any]) -> None:
                               "AI provider; runs skip fit notes until then")
     if ai.get("rank") is True and ai.get("fit_notes") is not True:
         check.warnings.append("ai.rank: needs ai.fit_notes = true; lists keep their usual order until then")
+    if config["delivery"].get("hide_fit_levels") and ai.get("fit_notes") is not True:
+        check.warnings.append("delivery.hide_fit_levels: postings get a fit level only with ai.fit_notes = true; "
+                              "messages list every posting until then")
 
 
 def _check_openai(check: _Checker, ai: dict[str, Any]) -> None:

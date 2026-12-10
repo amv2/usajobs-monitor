@@ -53,9 +53,10 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(config["profile"]["current_agency_terms"], [])
         self.assertEqual((config["report"]["formats"], config["report"]["closing_soon_days"]), (["docx", "xlsx"], 3))
         self.assertEqual({key: config["delivery"][key] for key in
-                          ("timeout_seconds", "max_items", "near_misses", "notify_on_failure", "max_attempts")},
+                          ("timeout_seconds", "max_items", "near_misses", "notify_on_failure", "max_attempts",
+                           "hide_fit_levels")},
                          {"timeout_seconds": 30, "max_items": 5, "near_misses": "new", "notify_on_failure": True,
-                          "max_attempts": 3})
+                          "max_attempts": 3, "hide_fit_levels": []})
         # A value left empty in the file gets the default too.
         config, _ = validate_config({**MINIMAL, "scoring": {"title": None}, "report": {"closing_soon_days": None},
                                      "filters": {"exclude_senior_executive": None}})
