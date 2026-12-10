@@ -47,6 +47,7 @@ class FilterTextTests(unittest.TestCase):
         self.assertIn("competitive-service profile", text)
         self.assertIn("0905, 0510, 0511", text)
         self.assertIn("EM, EO", text)
+        self.assertIn("excluded when the posting is not on a numbered grade scale", text)
         self.assertIn("grade 15", text)
         self.assertIn("job_decisions.csv", text)
         self.assertNotIn("Regulatory Commission", text)

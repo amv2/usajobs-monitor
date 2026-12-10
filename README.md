@@ -33,7 +33,7 @@ Open `usajobs_digest.html` in `me/reports` inside your [profiles folder](https:/
 - **Searches USAJOBS through the official API.** It runs every search in your profile, reads every page of results (500 per page, up to 10 pages), and warns you when a search was cut off.
 - **Filters out what boilerplate hides.** Keyword searches return lots of noise. This tool checks the structured fields instead:
   - temporary and term jobs, from the appointment-type code rather than the title
-  - senior executive roles, from the pay plan (SES and equivalents, plus any pay plans you list)
+  - senior executive roles, from the pay plan (SES and equivalents, plus any pay plans you list), or from an executive title such as "deputy director" when the posting has no numbered grade (a GS-15 deputy director is still screened)
   - wrong occupations, from whole words in the title together with the job series
   - excluded job series, but only when *every* series on the posting is excluded
 - **Screens eligibility.** It checks whether you can actually apply: open to the public, internal to your current agency, competitive status, excepted service, interchange agreements (including postings that explicitly deny them), special hiring authorities, and any extra hiring paths you list.

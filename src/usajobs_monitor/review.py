@@ -270,17 +270,51 @@ def appointment_type_reason(job: dict[str, Any], temporary_terms: list[str]) -> 
     return None
 
 
+def configured_pay_plans(filters: dict[str, Any]) -> set[str]:
+    """``filters.excluded_pay_plans``, upper-cased."""
+    return {str(plan).strip().upper() for plan in filters.get("excluded_pay_plans", []) if str(plan).strip()}
+
+
 def pay_plan_reason(job: dict[str, Any], filters: dict[str, Any]) -> Reason | None:
     """One reason for executive pay plans: built-in SES equivalents plus configured plans."""
     plans = {plan.upper() for plan in job_pay_plans(job)}
     senior = SENIOR_EXECUTIVE_PAY_PLANS if filters["exclude_senior_executive"] else set()
-    extra = {str(plan).strip().upper() for plan in filters.get("excluded_pay_plans", []) if str(plan).strip()}
+    extra = configured_pay_plans(filters)
     hits = sorted(plans & (senior | extra))
     if not hits:
         return None
     if plans & senior:
         return Reason(Code.SENIOR_EXEC_PAY_PLAN, f"senior executive pay plan ({', '.join(hits)})")
     return Reason(Code.EXCLUDED_PAY_PLAN, f"excluded pay plan ({', '.join(hits)})")
+
+
+def on_graded_scale(job: dict[str, Any], filters: dict[str, Any]) -> bool:
+    """True when the posting sits on a numbered grade scale: it lists a pay plan, none
+    of its pay plans is executive (built-in or ``excluded_pay_plans``), and it posts a
+    whole-number grade of 1 or more. GS-15, GG-14 and agency scales such as SK-16 or
+    CG-15 qualify. SES and its equivalents post grade "00", lettered bands (FV-K) and
+    administratively set pay post no usable number, and a posting with no pay plan
+    can't be placed on any scale, so none of those qualify."""
+    plans = {plan.upper() for plan in job_pay_plans(job)}
+    if not plans or plans & (SENIOR_EXECUTIVE_PAY_PLANS | configured_pay_plans(filters)):
+        return False
+    return any(number >= 1 for number in grade_numbers(job))
+
+
+def senior_title_reason(job: dict[str, Any], filters: dict[str, Any]) -> Reason | None:
+    """Executive title terms, for executive jobs the pay plan doesn't reveal.
+
+    Title only: reporting-line boilerplate ("reports to the Deputy Director") must
+    not exclude ordinary analyst postings. A posting on a numbered grade scale is
+    not an executive job whatever its title, so a GS-15 "Deputy Director, Office of
+    Budget" is screened like any other posting; the terms apply only when the pay
+    plan is missing, executive, or has no usable grade.
+    """
+    if not filters["exclude_senior_executive"] or on_graded_scale(job, filters):
+        return None
+    if not contains_any(as_text(job.get("PositionTitle")), filters.get("senior_executive_terms", [])):
+        return None
+    return Reason(Code.SENIOR_EXEC_TITLE, "senior executive or director-level title, not on a graded pay scale")
 
 
 def gs_grade_reason(job: dict[str, Any], min_grade: int | None) -> Reason | None:
@@ -334,14 +368,9 @@ def review_job(job: dict[str, Any], config: dict[str, Any]) -> ReviewResult:
     if temporary_reason:
         reasons.append(temporary_reason)
 
-    plan_reason = pay_plan_reason(job, filters)
+    plan_reason = pay_plan_reason(job, filters) or senior_title_reason(job, filters)
     if plan_reason:
         reasons.append(plan_reason)
-    elif filters["exclude_senior_executive"] and contains_any(
-            as_text(job.get("PositionTitle")), filters.get("senior_executive_terms", [])):
-        # Title only: reporting-line boilerplate ("reports to the Deputy Director")
-        # must not exclude ordinary analyst postings.
-        reasons.append(Reason(Code.SENIOR_EXEC_TITLE, "senior executive or director-level title"))
 
     if occupational_mismatch(job, filters.get("mismatch_terms", []), filters.get("mismatch_job_series", [])):
         reasons.append(Reason(Code.OCCUPATION_MISMATCH, "obvious non-target occupational mismatch"))
