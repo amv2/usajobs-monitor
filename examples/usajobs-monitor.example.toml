@@ -13,17 +13,18 @@ version = 1
 # Relative paths resolve against this file's folder.
 reports_dir    = "reports"              # briefing, tracker, last_run.json, history
 decisions_file = "job_decisions.csv"    # your applied / interview / not_interested / ... marks
-resume_folder  = ""                     # optional; PDFs here are listed in the briefing
+resume_folder  = ""                     # optional; your resumes, for the AI fit notes (see [ai] in the docs)
 
 [profile]
 current_agency       = "Department of Example"   # "" if you are not a federal employee
 current_agency_terms = ["Department of Example", "DOE-X"]  # how postings name your agency
+# current_salary     = 120000   # optional: your annual pay; reports then show each job's raise at its top pay
 
 [search]
 locations           = ["Washington, District of Columbia", "Arlington, Virginia", "Bethesda, Maryland"]
 radius_miles        = 35
 include_remote_jobs = false
-date_posted_days    = 14
+date_posted_days    = 14       # 0 to 60; make it longer than the gap between your runs
 salary_query_floor  = 120000   # sent to USAJOBS; drops low-paying postings before download
 
 # Each keyword is searched in each location. These also count toward relevance.
@@ -43,6 +44,14 @@ target_job_series = ["0501", "0560", "0343"]
 
 # Postings from these agencies rank higher. They are not a filter.
 target_agencies = ["Department of the Treasury", "Securities and Exchange Commission", "SEC"]
+
+# Optional, off by default: also search by series code and by agency code, with no
+# keyword, so postings whose text misses every keyword are still fetched. Each adds
+# one search per location. Agency searches need USAJOBS organization codes, not the
+# names above: https://data.usajobs.gov/api/codelist/agencysubelements lists them.
+# search_by_series    = true    # searches target_job_series
+# search_by_agency    = true    # searches target_agency_codes
+# target_agency_codes = []      # the Code of each agency in that list
 
 # Pay: name the GS grade you want and your OPM locality pay area. The dollar
 # floors are computed from OPM's pay table for that area (bundled with the tool).
@@ -71,6 +80,21 @@ excluded_pay_plans   = []                 # extra pay plans to treat as executiv
 # Optional overrides. Leave out to use the built-in lists.
 # temporary_terms        = ["temporary promotion", "not to exceed", "term appointment", "detail assignment"]
 # senior_executive_terms = ["senior executive service", "executive director", "deputy director"]
+#   (title terms apply only when a posting has no numbered grade, so a GS-15 deputy director is still screened)
+
+# Optional posting-detail filters, all off by default. A posting that doesn't
+# give a detail is never dropped for it.
+# require_telework   = true                  # telework-eligible or remote jobs only
+# require_remote     = true                  # remote jobs only (also set include_remote_jobs = true)
+# exclude_clearances = ["Top Secret", "Q Access"]   # whole words, any case
+# max_travel         = "25% or less"         # "Not required", "Occasional travel", "25% or less",
+#                                            # "50% or less", "75% or less" or "76% or greater"
+# supervisory        = "exclude"             # "any" (default), "only" or "exclude"; judged from the title
+
+# One job posted twice (public and federal-employee announcements) or re-posted later is
+# always marked "also posted as #..." or "re-posted (earlier #...)". Set this to also hide
+# it when you marked another posting of the same job not_interested.
+# hide_reposts_of_not_interested = true
 
 # Watch list: relevant postings at these pay plans and grades that failed ONLY the pay rule.
 # With match = "above_grade" the target fills this in for you.
@@ -90,9 +114,13 @@ additional_hiring_paths = []              # e.g. ["vet", "mspouse", "fed-transit
 
 [report]
 title = "USAJOBS Job Monitor"
-formats = ["html", "csv"]   # also "docx" (Word briefing) and "xlsx" (Excel tracker); default ["docx", "xlsx"]
+formats = ["html", "csv"]   # also "docx" (Word briefing), "xlsx" (Excel tracker), "ics" (calendar file); keep it set:
+                            # unset means ["docx", "xlsx"] with a warning, and ["html", "csv"] from 0.6
 # closing_soon_days = 3      # flag jobs closing within this many days; use your longest gap between runs plus 1-2
 # applications = true        # list applications in progress (recorded with `decide`) in messages and reports
+# keep_runs = 30             # keep only the newest 30 run folders in reports/runs; 0 (the default) keeps them all
+# application_status = true  # show each application's announcement status from USAJOBS (no API key needed)
+# save_announcements = true  # keep a copy of each application's announcement in announcements/ next to the decisions file
 
 # Optional: tune ranking. These are the defaults.
 # [scoring]
@@ -110,6 +138,7 @@ formats = ["html", "csv"]   # also "docx" (Word briefing) and "xlsx" (Excel trac
 # webhook URLs, ntfy topic) come only from environment variables; see the README.
 # [delivery]
 # notify_on_failure = true      # short notice, no attachments, when a run fails
+# hide_fit_levels = ["unlikely"]  # leave these AI fit levels out of messages (reports keep them)
 #
 # [delivery.email]
 # smtp_host    = "smtp.example.com"
@@ -120,12 +149,15 @@ formats = ["html", "csv"]   # also "docx" (Word briefing) and "xlsx" (Excel trac
 #
 # [delivery.discord]            # webhook from USAJOBS_DISCORD_WEBHOOK_URL
 # [delivery.slack]              # webhook from USAJOBS_SLACK_WEBHOOK_URL
+# [delivery.webhook]            # JSON to your own URL from USAJOBS_WEBHOOK_URL; signed when
+#                               # USAJOBS_WEBHOOK_SECRET is set (docs/CONFIG_REFERENCE.md)
 # [delivery.ntfy]               # topic from USAJOBS_NTFY_TOPIC
 # server = "https://ntfy.sh"
 
-# Optional AI add-on (pip install "usajobs-monitor[ai]"): resume fit notes for
-# each match. Your resume is never sent unless send_resume = true. docs/AI.md
-# explains each provider and what it needs. Pick one provider line:
+# Optional AI add-on (pip install "usajobs-monitor[ai]", or [pdf] alone for a PDF
+# resume with any provider but anthropic): resume fit notes for each match. Your
+# resume is never sent unless send_resume = true. docs/AI.md explains each
+# provider and what it needs. Pick one provider line:
 # [ai]
 # resume      = "resume.md"   # .md, .txt, .docx or .pdf, or a folder of versions
 # resume_choice = "match"     # with a folder: send each posting only the version that fits it
@@ -137,7 +169,7 @@ formats = ["html", "csv"]   # also "docx" (Word briefing) and "xlsx" (Excel trac
 # provider = "codex-cli"      # ChatGPT plan, through the OpenAI Codex CLI
 # provider = "gemini-cli"     # Google account, through the Gemini CLI
 # provider = "ollama"         # local model, nothing leaves your computer
-# model    = "llama3.1"       #   (ollama needs a model; the others have defaults)
+# model    = "llama3.1"       #   (ollama and openai need a model; the others have defaults)
 # provider = "anthropic"      # Claude API key in ANTHROPIC_API_KEY (pay per use)
 # provider = "openai"         # OpenAI-compatible API: OpenAI key in OPENAI_API_KEY,
 # model    = "gpt-5"          #   or Gemini, OpenRouter, LM Studio... with base_url:

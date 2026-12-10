@@ -14,7 +14,7 @@ import threading
 import unittest
 from unittest import mock
 
-from usajobs_monitor import fit, resume_choice, resume_text
+from usajobs_monitor import config as config_module, fit, resume_choice, resume_text
 from usajobs_monitor.config import ConfigError, load_settings, validate_config
 from usajobs_monitor.fit import FitError
 from usajobs_monitor.review import review_job
@@ -37,6 +37,26 @@ def job(number="812345600", title="Budget Analyst"):
             "QualificationSummary": "One year of specialized experience at GS-11."}
 
 
+def minimal_pdf(*pages: list[str]) -> bytes:
+    """A PDF with one page per list of lines, in Helvetica, built by hand so the tests need no PDF writer."""
+    kids = " ".join(f"{4 + 2 * index} 0 R" for index in range(len(pages)))
+    objects = ["<< /Type /Catalog /Pages 2 0 R >>", f"<< /Type /Pages /Kids [{kids}] /Count {len(pages)} >>",
+               "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    for index, lines in enumerate(pages):
+        stream = "BT /F1 12 Tf 14 TL 72 720 Td " + " ".join(f"({line}) Tj T*" for line in lines) + " ET"
+        objects.append("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+                       f"/Resources << /Font << /F1 3 0 R >> >> /Contents {5 + 2 * index} 0 R >>")
+        objects.append(f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream")
+    pdf, offsets = b"%PDF-1.4\n", []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(pdf))
+        pdf += f"{number} 0 obj\n{body}\nendobj\n".encode("latin-1")
+    xref = len(pdf)
+    pdf += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    pdf += "".join(f"{offset:010d} 00000 n \n" for offset in offsets).encode()
+    return pdf + f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+
+
 class FakeProvider:
     label = "fake"
 
@@ -52,7 +72,7 @@ class FakeProvider:
 
 class AiConfigTests(unittest.TestCase):
     def test_defaults_keep_ai_off_and_resume_unsent(self):
-        config, warnings = validate_config(BASE)
+        config, warnings = validate_config({**BASE, "report": {"formats": ["html"]}})
         ai = config["ai"]
         self.assertEqual((ai["fit_notes"], ai["send_resume"], ai["provider"], ai["model"]),
                          (False, False, "anthropic", "claude-opus-5-5"))
@@ -63,6 +83,22 @@ class AiConfigTests(unittest.TestCase):
             validate_config({**BASE, "ai": {"api_key": "sk-secret"}})
         self.assertIn("ai.api_key", str(caught.exception))
         self.assertNotIn("sk-secret", str(caught.exception))
+
+    def test_python_factory_provider_is_deprecated(self):
+        def warnings_for(provider):
+            ai = {"provider": provider, **({"command": [provider]} if provider == "command" else {})}
+            with mock.patch.dict(os.environ, {"USAJOBS_ALLOW_AI_PROVIDER": provider}):
+                config, warnings = validate_config({**BASE, "report": {"formats": ["html"]}, "ai": ai})
+            self.assertEqual(config["ai"]["provider"], provider)  # still accepted until 0.6
+            return warnings
+
+        self.assertEqual(warnings_for("my_package.my_module:make_provider"), [
+            'ai.provider: Python factory providers ("package.module:factory") are deprecated and will be removed '
+            'in 0.6; use provider = "command" with a program that reads the prompt on standard input and prints '
+            "the answer (docs/AI.md, option 7)"])
+        for provider in ("command", "claude-cli", "anthropic"):
+            with self.subTest(provider=provider):
+                self.assertFalse(any("deprecated" in w for w in warnings_for(provider)))
 
     def test_bad_values_name_the_setting(self):
         with self.assertRaises(ConfigError) as caught:
@@ -128,13 +164,40 @@ class ResumeTests(unittest.TestCase):
         self.assertIn("Budget Analyst, 2019-2024", text)
         self.assertIn("Skills | Formulation", text)
 
-    def test_pdf_without_markitdown_explains_the_extra(self):
+    @unittest.skipUnless(importlib.util.find_spec("pdfminer"), "pdfminer.six not installed")
+    def test_pdf_pages_become_lines(self):
+        path = self.folder / "Resume.PDF"
+        path.write_bytes(minimal_pdf(["Alex Example   ", "Budget Analyst, 2019-2024"],
+                                     ["Skills: formulation, execution"]))
+        text = resume_text.read_resume(path)
+        self.assertEqual([line for line in text.splitlines() if line],
+                         ["Alex Example", "Budget Analyst, 2019-2024", "Skills: formulation, execution"])
+        self.assertNotIn("\f", text)  # the page break
+
+    @unittest.skipUnless(importlib.util.find_spec("pdfminer"), "pdfminer.six not installed")
+    def test_broken_pdf_is_named_without_its_contents(self):
         path = self.folder / "resume.pdf"
-        path.write_bytes(b"%PDF-1.4")
-        with mock.patch.dict(sys.modules, {"markitdown": None}):
+        path.write_bytes(b"%PDF-1.4\nsecret resume words")
+        with self.assertRaises(resume_text.ResumeError) as caught:
+            resume_text.read_resume(path)
+        self.assertIn("could not read resume.pdf", str(caught.exception))
+        self.assertNotIn("secret", str(caught.exception))
+
+    def test_pdf_without_pdfminer_explains_the_extra(self):
+        path = self.folder / "resume.pdf"
+        path.write_bytes(minimal_pdf(["Alex Example"]))
+        with mock.patch.dict(sys.modules, {"pdfminer": None, "pdfminer.high_level": None}):
             with self.assertRaises(resume_text.ResumeError) as caught:
                 resume_text.read_resume(path)
-        self.assertIn("usajobs-monitor[ai]", str(caught.exception))
+        self.assertIn("needs the pdf extra", str(caught.exception))
+        self.assertIn("usajobs-monitor[pdf]", str(caught.exception))
+
+    def test_other_formats_refused(self):
+        path = self.folder / "resume.html"
+        path.write_text("<p>Budget analyst</p>")
+        with self.assertRaises(resume_text.ResumeError) as caught:
+            resume_text.read_resume(path)
+        self.assertIn("resume.html is not a .md, .txt, .docx or .pdf file", str(caught.exception))
 
     def test_empty_and_huge_files_refused(self):
         empty, huge = self.folder / "a.txt", self.folder / "b.txt"
@@ -205,6 +268,9 @@ UNESCAPED_QUOTES = '{"fit": "possible", "summary": "Your resume says "' + MARKER
 STRAY_BRACES = ("Here is the note.\n" + json.dumps({**GOOD_ANSWER, "summary": MARKER})
                 + "\nNote: I read {" + MARKER + "} as budget work.")
 GOOD_JSON = json.dumps(GOOD_ANSWER)
+# The production failure: a full-width comma (U+FF0C) between two fields, the rest valid JSON.
+FW_COMMA, FW_COLON, FW_OPEN, FW_CLOSE = "\uff0c", "\uff1a", "\uff5b", "\uff5d"
+FULLWIDTH_COMMA = GOOD_JSON.replace(', "summary"', FW_COMMA + '"summary"')
 
 
 class FitNoteTests(unittest.TestCase):
@@ -321,6 +387,54 @@ class FitNoteTests(unittest.TestCase):
             fit.fit_note(result, "resume", provider)
         self.assertEqual(provider.calls, 2)
 
+    def test_full_width_separators_between_fields_are_read(self):
+        self.assertNotEqual(FULLWIDTH_COMMA, GOOD_JSON)
+        self.assertEqual(fit.parse_fit(FULLWIDTH_COMMA), fit.parse_fit(GOOD_JSON))
+        nested = ('{"fit": "strong"' + FW_COMMA + ' "requirements"' + FW_COLON + ' [' + FW_OPEN
+                  + '"requirement": "GS-11"' + FW_COMMA + ' "status": "met"' + FW_CLOSE + ']}')
+        note = fit.parse_fit("Here you go:\n" + nested)
+        self.assertEqual((note["fit"], note["requirements"]),
+                         ("strong", [{"requirement": "GS-11", "status": "met", "evidence": ""}]))
+
+    def test_full_width_text_inside_strings_is_kept_exactly(self):
+        # Every separator full-width; the strings hold full-width punctuation, escaped
+        # quotes, and a backslash right before a closing quote.
+        answer = {**GOOD_ANSWER, "summary": 'Says "budget' + FW_COMMA + ' formulation" in C:\\',
+                  "strengths": ['"' + FW_COLON + FW_OPEN + FW_CLOSE + '"', "\\" + FW_COMMA]}
+        text = json.dumps(answer, ensure_ascii=False, separators=(FW_COMMA, FW_COLON))
+        self.assertIn('C:\\\\"' + FW_COMMA, text)
+        note = fit.parse_fit(text)
+        self.assertEqual((note["summary"], note["strengths"]), (answer["summary"], answer["strengths"]))
+        self.assertEqual(fit.repaired_json('{"a"' + FW_COLON + '"x' + FW_COMMA + 'y"' + FW_COMMA + '"b": "\\"'
+                                           + FW_COMMA + '"}'),
+                         '{"a":"x' + FW_COMMA + 'y","b": "\\"' + FW_COMMA + '"}')
+        self.assertEqual(fit.repaired_json(GOOD_JSON), GOOD_JSON)
+
+    def test_broken_json_with_full_width_commas_is_still_asked_again(self):
+        broken = UNESCAPED_QUOTES.replace(", ", FW_COMMA)
+        for bad in (broken, '{"fit": "possible"' + FW_COMMA + ' "summary": }'):
+            with self.subTest(bad=bad), self.assertRaises(FitError):
+                fit.parse_fit(bad)
+        settings = self.settings()
+        provider = ScriptedProvider(broken, GOOD_JSON)
+        outcome = fit.run_fit_notes(settings, self.view(settings, [job("1")]), self.out, date(2026, 10, 17), provider)
+        self.assertEqual((outcome["status"], outcome["retried"], provider.calls), ("ok", 1, 2))
+        # The raw file has the answer as received, not the repaired one.
+        self.assertEqual((self.out / "usajobs_fit_raw_1.txt").read_bytes().decode("utf-8"), broken)
+
+    def test_repaired_answer_is_not_asked_again_or_counted(self):
+        settings = self.settings()
+        provider = ScriptedProvider(FULLWIDTH_COMMA, GOOD_JSON)
+        outcome = fit.run_fit_notes(settings, self.view(settings, [job("1"), job("2")]), self.out,
+                                    date(2026, 10, 17), provider)
+        self.assertEqual((outcome["status"], outcome["notes"], outcome["failed"], provider.calls), ("ok", 2, 0, 2))
+        self.assertNotIn("retried", outcome)
+        self.assertEqual(self.raw_files(), [])
+        bad_answers = []
+        provider = ScriptedProvider(FULLWIDTH_COMMA, GOOD_JSON)
+        note = fit.fit_note(review_job(job(), settings.config), "resume", provider, bad_answers=bad_answers)
+        self.assertEqual((note["fit"], provider.calls, bad_answers), ("possible", 1, []))
+
     def test_raw_answer_files_stay_in_the_run_folder(self):
         fit.save_bad_answers(self.out, "../../etc/passwd x", ["first", "second"])
         self.assertEqual(sorted(path.name for path in self.out.iterdir()),
@@ -382,6 +496,8 @@ class FitNoteTests(unittest.TestCase):
                                     provider)
         self.assertEqual((outcome["status"], outcome["failed"], len(provider.calls)), ("error", 1, 1))
         self.assertEqual(outcome["message"], "the Claude API rejected the API key")
+        # Both postings count as not written, though only one was asked about.
+        self.assertEqual((outcome["notes"], outcome["postings"]), (0, 2))
 
     def test_unexpected_provider_error_is_contained(self):
         provider = FakeProvider(error=KeyError("resume text that must not leak"))
@@ -645,16 +761,40 @@ class RankedRunTests(unittest.TestCase):
         self.assertEqual(first_sentence(""), "")
 
     def test_without_rank_order_is_unchanged_but_fit_is_shown(self):
-        summary, _ = self.run_search()
+        summary, out = self.run_search()
         self.assertNotIn("ranked", summary["fit_notes"])
         self.assertEqual([m["control_number"] for m in summary["matches"]], ["1", "2", "3"])
         self.assertEqual(summary["matches"][1]["ai_fit"], "Strong")
+        # History keeps each level, for closing-soon reminders once a posting ages out of the search window.
+        history = json.loads((out / "usajobs_job_history.json").read_text(encoding="utf-8"))
+        self.assertEqual({n: e.get("fit_level") for n, e in history["jobs"].items()},
+                         {"1": "unlikely", "2": "strong", "3": "stretch"})
 
     def test_rank_config_defaults_off_and_warns_without_fit_notes(self):
         config, warnings = validate_config(BASE)
         self.assertFalse(config["ai"]["rank"])
         _, warnings = validate_config({**BASE, "ai": {"rank": True}})
         self.assertTrue(any("ai.rank" in w for w in warnings))
+
+    def test_hide_fit_levels_takes_the_fit_levels_and_warns_without_fit_notes(self):
+        self.assertEqual(config_module.AI_FIT_LEVELS, fit.FIT_LEVELS)
+        base = {**BASE, "report": {"formats": ["html", "csv"]}}  # set, so validation has no formats warning
+        config, warnings = validate_config(base)
+        self.assertEqual((config["delivery"]["hide_fit_levels"], warnings), ([], []))
+        config, warnings = validate_config({**base, "delivery": {"hide_fit_levels": ["stretch", "unlikely"]}})
+        self.assertEqual(config["delivery"]["hide_fit_levels"], ["stretch", "unlikely"])
+        self.assertEqual(warnings, ["delivery.hide_fit_levels: postings get a fit level only with ai.fit_notes = true; "
+                                    "messages list every posting until then"])
+        _, warnings = validate_config({**base, "delivery": {"hide_fit_levels": ["unlikely"]},
+                                       "ai": {"fit_notes": True, "send_resume": True}})
+        self.assertFalse(any("hide_fit_levels" in w for w in warnings))
+        for value, error in ((["unlikely", "Unlikely"], 'delivery.hide_fit_levels[1]: expected one of "strong", '
+                                                        '"possible", "stretch", "unlikely"'),
+                             ("unlikely", "delivery.hide_fit_levels: expected a list of strings, not a single string"),
+                             ([3], "delivery.hide_fit_levels[0]: expected a string")):
+            with self.subTest(value=value), self.assertRaises(ConfigError) as caught:
+                validate_config({**base, "delivery": {"hide_fit_levels": value}})
+            self.assertEqual(caught.exception.errors, [error])
 
 
 class ProviderTests(unittest.TestCase):
@@ -904,7 +1044,7 @@ class OpenAIProviderTests(unittest.TestCase):
         raw = {"provider": "openai", "model": "gpt-5", **values}
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("USAJOBS_ALLOW_AI_PROVIDER", None)
-            config, warnings = validate_config({**BASE, "ai": raw})
+            config, warnings = validate_config({**BASE, "report": {"formats": ["html"]}, "ai": raw})
         return config["ai"], warnings
 
     def serve(self, *replies):
@@ -1064,12 +1204,24 @@ class OpenAIProviderTests(unittest.TestCase):
 class CoreWithoutAiTests(unittest.TestCase):
     def test_core_imports_without_ai_packages(self):
         code = ("import sys\n"
-                "for name in ('anthropic', 'markitdown', 'mcp'): sys.modules[name] = None\n"
+                "for name in ('anthropic', 'pdfminer', 'mcp'): sys.modules[name] = None\n"
                 "import usajobs_monitor.cli, usajobs_monitor.runner, usajobs_monitor.fit, usajobs_monitor.tools\n"
                 "usajobs_monitor.cli.build_parser().parse_args(['fit', '1', '--preview'])\n")
         done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                               cwd=Path(__file__).resolve().parent.parent)
         self.assertEqual(done.returncode, 0, done.stderr)
+
+
+class PackagingTests(unittest.TestCase):
+    def test_ai_extra_is_the_anthropic_and_pdf_extras(self):
+        import tomllib
+        pyproject = Path(__file__).resolve().parent.parent / "pyproject.toml"
+        project = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]
+        extras = project["optional-dependencies"]
+        # A CLI or local provider with a PDF resume installs [pdf] alone, so its packages live there.
+        self.assertEqual(extras["ai"], [f"{project['name']}[anthropic,pdf]"])
+        self.assertTrue(extras["anthropic"][0].startswith("anthropic>="))
+        self.assertTrue(extras["pdf"][0].startswith("pdfminer.six>="))
 
 
 if __name__ == "__main__":

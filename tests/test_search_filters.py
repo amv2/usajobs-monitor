@@ -68,9 +68,15 @@ class PagingTests(unittest.TestCase):
             api.search_all_jobs(self.SEARCH)
 
     def test_more_than_half_failed_fails_the_run(self):
-        effects = [RuntimeError("down"), RuntimeError("down"), page([3], 1)]
-        with mock.patch.object(api, "fetch_usajobs", side_effect=effects), self.assertRaises(api.SearchFailed):
+        last = ValueError("unreadable reply")
+        effects = [RuntimeError("down"), last, page([3], 1)]
+        with mock.patch.object(api, "fetch_usajobs", side_effect=effects), \
+                self.assertRaises(api.SearchFailed) as caught:
             api.search_all_jobs(self.SEARCH, failures=[])
+        # The last search's error is kept as the cause, so the run can say why it failed.
+        self.assertIs(caught.exception.__cause__, last)
+        self.assertEqual((caught.exception.failed, caught.exception.attempted), (2, 3))
+        self.assertEqual(str(caught.exception), "2 of 3 searches failed")
 
 
 class WholeWordTermTests(unittest.TestCase):
@@ -110,11 +116,13 @@ class SeniorExecutiveTests(unittest.TestCase):
                         "interchange_agency": "Example Regulatory Commission", "additional_hiring_paths": []},
     })
 
-    def job(self, title="Budget Analyst", pay_plan="GS", qualification=""):
+    def job(self, title="Budget Analyst", pay_plan="GS", qualification="", grade=""):
+        """``pay_plan=None`` lists no pay plan; ``grade`` fills LowGrade and HighGrade."""
+        grades = {"LowGrade": grade, "HighGrade": grade} if grade else {}
         return {"PositionTitle": title, "OrganizationName": "Smithsonian Institution",
-                "JobGrade": [{"Code": pay_plan}], "QualificationSummary": qualification,
+                "JobGrade": [{"Code": pay_plan}] if pay_plan else [], "QualificationSummary": qualification,
                 "PositionRemuneration": [{"MaximumRange": "200000"}],
-                "UserArea": {"Details": {"HiringPath": ["public"]}}}
+                "UserArea": {"Details": {"HiringPath": ["public"], **grades}}}
 
     def senior_reasons(self, job):
         return [r for r in review.review_job(job, self.config).reasons
@@ -131,9 +139,66 @@ class SeniorExecutiveTests(unittest.TestCase):
                 self.assertEqual(self.senior_reasons(self.job(pay_plan=plan)),
                                  [f"senior executive pay plan ({plan.upper()})"])
 
-    def test_senior_title_excluded(self):
-        self.assertEqual(self.senior_reasons(self.job(title="Deputy Director, Office of Budget")),
-                         ["senior executive or director-level title"])
+    TITLE_REASON = "senior executive or director-level title, not on a graded pay scale"
+
+    def test_senior_title_without_a_grade_excluded(self):
+        self.assertEqual(self.senior_reasons(self.job(title="Deputy Director, Office of Budget")), [self.TITLE_REASON])
+        self.assertIs(self.senior_reasons(self.job(title="Deputy Director"))[0].code, Code.SENIOR_EXEC_TITLE)
+
+    def test_graded_deputy_director_passes_the_title_rule(self):
+        for plan, grade in [("GS", "15"), ("GG", "15"), ("gs", "15"), ("SK", "16"), ("CG", "15")]:
+            with self.subTest(plan=plan):
+                job = self.job(title="Deputy Director, Office of Budget", pay_plan=plan, grade=grade)
+                self.assertEqual(self.senior_reasons(job), [])
+        job = self.job(title="Deputy Director, Office of Budget", grade="15",
+                       qualification="Supervises the budget analyst staff.")
+        self.assertTrue(review.review_job(job, self.config).kept)
+
+    def test_graded_deputy_director_can_be_a_near_miss(self):
+        config = {**self.config, "filters": {**self.config["filters"], "salary_upper_must_exceed": 250000}}
+        job = self.job(title="Deputy Director, Office of Budget", grade="15",
+                       qualification="Supervises the budget analyst staff.")
+        result = review.review_job(job, config)
+        self.assertEqual([r.code for r in result.reasons], [Code.SALARY])
+        self.assertEqual(tracking.near_misses([result]), [result])
+
+    def test_executive_deputy_director_still_excluded(self):
+        for plan, grade in [("ES", "00"), ("ES", ""), ("SL", "00")]:
+            with self.subTest(plan=plan, grade=grade):
+                job = self.job(title="Deputy Director, Office of Budget", pay_plan=plan, grade=grade)
+                self.assertEqual(self.senior_reasons(job), [f"senior executive pay plan ({plan})"])
+
+    def test_unknown_or_ungraded_pay_plan_with_the_title_excluded(self):
+        cases = [(None, "15"), (None, ""), ("AD", "00"), ("FV", "K"), ("GS", "00"), ("GS", "")]
+        for plan, grade in cases:
+            with self.subTest(plan=plan, grade=grade):
+                job = self.job(title="Deputy Director, Office of Budget", pay_plan=plan, grade=grade)
+                self.assertEqual(self.senior_reasons(job), [self.TITLE_REASON])
+
+    def test_custom_terms_follow_the_same_rule(self):
+        config = {**self.config, "filters": {**self.config["filters"], "senior_executive_terms": ["chief"]}}
+
+        def senior(job):
+            return [r for r in review.review_job(job, config).reasons
+                    if r.code in (Code.SENIOR_EXEC_PAY_PLAN, Code.SENIOR_EXEC_TITLE)]
+
+        self.assertEqual(senior(self.job(title="Chief, Budget Formulation", grade="15")), [])
+        self.assertEqual(senior(self.job(title="Chief, Budget Formulation", pay_plan=None)), [self.TITLE_REASON])
+        self.assertEqual(senior(self.job(title="Chief, Budget Formulation", pay_plan="FV", grade="K")),
+                         [self.TITLE_REASON])
+        self.assertEqual(senior(self.job(title="Chief, Budget Formulation", pay_plan="ES", grade="00")),
+                         ["senior executive pay plan (ES)"])
+        # The custom list replaces the built-in one, so "deputy director" no longer counts.
+        self.assertEqual(senior(self.job(title="Deputy Director", pay_plan=None)), [])
+
+    def test_graded_scale(self):
+        cases = [("GS", "15", [], True), ("SK", "16", [], True), ("GG", "1", [], True),
+                 ("GS", "", [], False), ("GS", "00", [], False), ("ES", "00", [], False), ("ES", "15", [], False),
+                 (None, "15", [], False), ("FV", "K", [], False), ("EM", "15", [], True), ("EM", "15", ["em"], False)]
+        for plan, grade, excluded, expected in cases:
+            with self.subTest(plan=plan, grade=grade, excluded=excluded):
+                filters = {**self.config["filters"], "excluded_pay_plans": excluded}
+                self.assertIs(review.on_graded_scale(self.job(pay_plan=plan, grade=grade), filters), expected)
 
     def test_agency_executive_plans_need_config(self):
         for plan in ["EM", "EO", "LL"]:
@@ -148,6 +213,8 @@ class SeniorExecutiveTests(unittest.TestCase):
         config = {**self.config, "filters": {**self.config["filters"], "exclude_senior_executive": False}}
         self.assertTrue(review.review_job(self.job(pay_plan="ES"), config).kept)
         self.assertTrue(review.review_job(self.job(title="Deputy Director, Budget Analyst Staff"), config).kept)
+        self.assertTrue(review.review_job(self.job(title="Deputy Director, Budget Analyst Staff", pay_plan=None),
+                                          config).kept)
 
     def test_non_executive_regulator_plans_pass(self):
         for plan in ["CG", "CM", "SK", "EL"]:
@@ -229,7 +296,7 @@ class NearMissOrderTests(unittest.TestCase):
         hard = [Reason(Code.OCCUPATION_MISMATCH, "obvious non-target occupational mismatch"),
                 Reason(Code.SENIOR_EXEC_PAY_PLAN, "senior executive pay plan (ES)"),
                 Reason(Code.EXCLUDED_PAY_PLAN, "excluded pay plan (EM)"),
-                Reason(Code.SENIOR_EXEC_TITLE, "senior executive or director-level title"),
+                Reason(Code.SENIOR_EXEC_TITLE, "senior executive or director-level title, not on a graded pay scale"),
                 Reason(Code.EXCLUDED_SERIES, "excluded occupational/job series 0905 (Attorney)"),
                 Reason(Code.NO_ROLE_SIGNAL, "no target role signal (title term, job series, or keyword)")]
         results = [self.result(f"hard {i}", 9, [reason]) for i, reason in enumerate(hard)]
@@ -332,10 +399,13 @@ class AppointmentTypeTests(unittest.TestCase):
         self.assertIn("temporary", review.appointment_type_reason(self.job(codes=("",), name="Temporary NTE 1 year"), self.terms))
 
 
-def result(title, reasons, *, number, plan="GS", low="15", high="15", close="2026-12-31", score=3, kept=None):
+def result(title, reasons, *, number, plan="GS", low="15", high="15", close="2026-12-31", score=3, kept=None,
+           posted=None):
     job = {"PositionTitle": title, "OrganizationName": "Agency", "PositionURI": f"https://www.usajobs.gov/job/{number}",
            "JobGrade": [{"Code": plan}], "ApplicationCloseDate": f"{close}T23:59:59.9970",
            "UserArea": {"Details": {"LowGrade": low, "HighGrade": high}}}
+    if posted:
+        job["PublicationStartDate"] = f"{posted}T00:00:00.0000"
     return review.ReviewResult(job=job, kept=not reasons if kept is None else kept, reasons=reasons, score=score)
 
 
@@ -417,10 +487,12 @@ class HistoryAndDecisionTests(unittest.TestCase):
         self.assertEqual(view.history["jobs"]["1"]["first_seen"], "2026-10-16")
 
     def test_new_closing_and_dropped(self):
-        first = self.view([result("old match", [], number=1), result("old near", [SALARY], number=2, low="13", high="13"),
+        # Posted inside the search window, so a posting that leaves the results early was taken down.
+        first = self.view([result("old match", [], number=1),
+                           result("old near", [SALARY], number=2, low="13", high="13", posted="2026-10-10"),
                            result("closed watch", [SALARY], number=3, close="2026-10-15")], marker="run-1")
-        second = self.view([result("old match", [], number=1, close="2026-10-18"), result("new match", [], number=4)],
-                           history=first.history)
+        second = self.view([result("old match", [], number=1, close="2026-10-18"),
+                            result("new match", [], number=4, posted="2026-10-12")], history=first.history)
         self.assertEqual(second.flags["1"], ["CLOSING SOON"])
         self.assertEqual(second.flags["4"], ["NEW"])
         self.assertEqual(second.new_count(second.matches), 1)
@@ -431,7 +503,7 @@ class HistoryAndDecisionTests(unittest.TestCase):
         self.assertEqual({d["control_number"] for d in third.dropped}, {"4"})
 
     def test_incomplete_run_reports_nothing_dropped_and_keeps_tracking(self):
-        first = self.view([result("a", [], number=1), result("b", [], number=2)], marker="run-1")
+        first = self.view([result("a", [], number=1), result("b", [], number=2, posted="2026-10-10")], marker="run-1")
         # Job 2 is missing only because its search failed.
         partial = tracking.build_view([result("a", [], number=1)], WATCH_CONFIG, first.history, {}, self.today,
                                       "run-2", ["'b' (Bethesda)"])
@@ -495,12 +567,14 @@ class HistoryAndDecisionTests(unittest.TestCase):
 
 
 class ResumeNoteTests(unittest.TestCase):
-    def test_note_counts_files_and_omits_paths(self):
+    def test_only_ai_comparisons_are_noted(self):
         from pathlib import Path
-        note = reports.resume_note([Path("/private/resumes/a.pdf"), Path("/private/resumes/b.pdf")])
-        self.assertIn("2 on file", note)
+        resumes = [Path("/private/resumes/a.pdf"), Path("/private/resumes/b.pdf")]
+        self.assertEqual(reports.resume_note(resumes), "")
+        self.assertEqual(reports.resume_note([]), "")
+        note = reports.resume_note(resumes, 3)
+        self.assertIn("the AI compared your resumes with 3 postings", note)
         self.assertNotIn("/private", note)
-        self.assertIn("none found", reports.resume_note([]))
 
 if __name__ == "__main__":
     unittest.main()

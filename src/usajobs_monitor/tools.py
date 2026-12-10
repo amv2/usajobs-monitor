@@ -22,12 +22,13 @@ from .jobs import (
     location_display,
     occupational_series_display,
     pay_plan_display,
+    posting_details,
     promotion_potential_display,
     salary_display,
 )
 from .reasons import code_of, is_hard_no
 from .review import ReviewResult, applicant_label, eligibility_screen, hiring_paths, is_internal_other_agency, review_job
-from .config import Settings, current_agency_terms
+from .config import MAX_DATE_POSTED_DAYS, Settings, current_agency_terms
 from .tracking import build_view, load_decisions, near_miss_reason_text, watch_list_label
 
 MAX_RESULTS = 50
@@ -65,6 +66,7 @@ def posting(job: dict[str, Any]) -> dict[str, Any]:
         "promotion_potential": promotion_potential_display(job),
         "series": occupational_series_display(job),
         "close_date": closes.isoformat() if closes else "",
+        "posting_details": posting_details(job).record(),
     }
 
 
@@ -78,17 +80,21 @@ def search_jobs(settings: Settings, keyword: str = "", location: str = "", remot
     """Search USAJOBS and screen every result against the profile.
 
     With no keyword, this runs the profile's own searches (every keyword in
-    every location), which can take many requests.
+    every location, plus its job series and agency searches if turned on),
+    which can take many requests. A keyword search runs just that keyword.
     """
     config = settings.config
     search = dict(config["search"])
     if keyword.strip():
         search["target_role_keywords"] = [keyword.strip()]
         search["search_only_keywords"] = []
+        search["search_by_series"] = search["search_by_agency"] = False
         if location.strip() or remote:
             search["locations"] = [location.strip()] if location.strip() else []
             search["include_remote_jobs"] = bool(remote)
     if days is not None:
+        if not 0 <= int(days) <= MAX_DATE_POSTED_DAYS:
+            raise ToolInputError(f"days must be 0 to {MAX_DATE_POSTED_DAYS}, the range the USAJOBS search accepts")
         search["date_posted_days"] = int(days)
     jobs, calls, warnings = api.search_all_jobs({**config, "search": search})
     # The profile's filters and eligibility apply as in a scheduled run; an

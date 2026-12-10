@@ -1,6 +1,7 @@
 """Delivery boundaries using local fixtures and mocked SMTP and HTTPS. All offline."""
 
 import hashlib
+import hmac
 import io
 import json
 from pathlib import Path
@@ -9,6 +10,7 @@ import socket
 import ssl
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from email import policy
 from email.parser import BytesParser
 from unittest.mock import Mock, patch
@@ -17,15 +19,16 @@ import zipfile
 
 from usajobs_monitor import delivery, runner
 from usajobs_monitor.config import ConfigError, Settings, validate_config
-from usajobs_monitor.digest import ATTACHMENT_TYPES
+from usajobs_monitor.digest import ATTACHMENT_TYPES, build_digest
 
 MINIMAL = {"search": {"locations": ["Arlington, Virginia"], "target_role_keywords": ["budget analyst"]}}
 SECRET = "app-password-secret"
 DISCORD = "https://discord.com/api/webhooks/123/discord-token-secret"
 SLACK = "https://hooks.slack.com/services/T0/B0/slack-token-secret"
+HOOK = "https://automation.example.com/webhook/hook-token-secret"
 OFFICE_REPORTS = (runner.WORD_NAME, runner.EXCEL_NAME)
 ENV = {"USAJOBS_SMTP_PASSWORD": SECRET, "USAJOBS_DISCORD_WEBHOOK_URL": DISCORD,
-       "USAJOBS_SLACK_WEBHOOK_URL": SLACK, "USAJOBS_NTFY_TOPIC": "topic-secret"}
+       "USAJOBS_SLACK_WEBHOOK_URL": SLACK, "USAJOBS_NTFY_TOPIC": "topic-secret", "USAJOBS_WEBHOOK_URL": HOOK}
 
 
 def office_document(member):
@@ -133,7 +136,7 @@ class EmailTests(DeliveryFixture):
         self.assertEqual(str(message["From"]), "usajobs-monitor@example.invalid")
         self.assertIn("This message has not been sent", message.get_body(preferencelist=("plain",)).get_content())
         names = {p.name for p in (self.run_dir / "delivery-preview").iterdir()}
-        self.assertEqual(names, {"email.eml", "email.txt", "discord.json", "slack.json", "ntfy.json"})
+        self.assertEqual(names, {"email.eml", "email.txt", "discord.json", "slack.json", "ntfy.json", "webhook.json"})
         self.assertFalse(list(self.run_dir.glob("delivery-*.json")))
         self.smtp_ssl.assert_not_called()
         self.http.assert_not_called()
@@ -230,7 +233,7 @@ class EmailTests(DeliveryFixture):
         self.assertIn("run failed", str(message["Subject"]))
         self.assertEqual(list(message.iter_attachments()), [])
         self.assertNotIn("secret detail", message.as_string())
-        for name in ("discord.json", "slack.json", "ntfy.json"):
+        for name in ("discord.json", "slack.json", "ntfy.json", "webhook.json"):
             self.assertNotIn("secret detail", (self.run_dir / "delivery-preview" / name).read_text())
 
     def test_failure_notice_can_be_turned_off(self):
@@ -543,6 +546,392 @@ class WebhookTests(DeliveryFixture):
         self.assertIn("USAJOBS_NTFY_TOPIC", rows["ntfy"])
 
 
+SIGNED_OUT = ("ai.provider claude-cli is not signed in (or its sign-in expired); run 'claude auth login' in a "
+              "terminal on this computer")
+
+
+class ProblemLineTests(DeliveryFixture):
+    """Fit notes that could not be written, and the run's warnings, open every message."""
+
+    def previews(self):
+        """The email's text and HTML bodies and each chat payload's text, from a dry run."""
+        self.assertEqual(self.deliver(dry_run=True)["status"], "preview")
+        folder = self.run_dir / "delivery-preview"
+        email = BytesParser(policy=policy.default).parsebytes((folder / "email.eml").read_bytes())
+        return {"text": email.get_body(preferencelist=("plain",)).get_content(),
+                "html": email.get_body(preferencelist=("html",)).get_content(),
+                "discord": json.loads((folder / "discord.json").read_text())["content"],
+                "slack": json.loads((folder / "slack.json").read_text())["text"],
+                "ntfy": json.loads((folder / "ntfy.json").read_text())["message"]}
+
+    def test_failed_fit_notes_and_warnings_lead_every_channel(self):
+        self.summary.update(
+            fit_notes={"status": "partial", "notes": 1, "from_cache": 1, "failed": 1, "postings": 8,
+                       "message": SIGNED_OUT},
+            search_warnings=[f"Fit notes: {SIGNED_OUT}",
+                             "'budget analyst' (Arlington, Virginia): fetched 500 of 900 results (page cap 5)"])
+        self.write_summary()
+        for channel, body in self.previews().items():
+            with self.subTest(channel=channel):
+                self.assertIn("Fit notes: 7 of 8 could not be written (ai.provider claude-cli is not signed in",
+                              body.replace("&#x27;", "'"))
+                self.assertIn("claude auth login", body.replace("&#x27;", "'"))
+                self.assertIn("1 warning: 'budget analyst' (Arlington, Virginia): fetched 500 of 900 results "
+                              "(page cap 5).", body.replace("&#x27;", "'"))
+                # Said once: the fit-note warning is not repeated as a second warning.
+                self.assertEqual(body.count("not signed in"), 1)
+                self.assertLess(body.index("could not be written"), body.index("Reviewed 270 jobs"))
+
+    def test_a_clean_run_has_no_problem_lines(self):
+        self.summary.update(fit_notes={"status": "ok", "notes": 3, "from_cache": 0, "failed": 0, "postings": 3},
+                            search_warnings=[])
+        self.write_summary()
+        for channel, body in self.previews().items():
+            with self.subTest(channel=channel):
+                self.assertNotIn("Fit notes", body)
+                self.assertNotIn("warning", body)
+
+    def test_fit_note_counts(self):
+        manifest = {"status": "ok", "run_id": "run"}
+        finished = datetime(2026, 12, 10, 17, tzinfo=timezone.utc)
+
+        def first(fit, warnings=()):
+            summary = {**self.summary, "fit_notes": fit, "search_warnings": list(warnings)}
+            return build_digest(manifest, summary, finished).paragraphs[0]
+        # Nothing could start: every posting is counted, with the reason.
+        self.assertEqual(first({"status": "error", "message": "set ai.resume to your resume file", "postings": 4}),
+                         "Fit notes: 4 of 4 could not be written (set ai.resume to your resume file).")
+        # A summary written before "postings" was recorded counts the failures it knows.
+        self.assertEqual(first({"status": "partial", "notes": 2, "failed": 3, "message": "x"}),
+                         "Fit notes: 3 could not be written (x).")
+        self.assertEqual(first({"status": "error"}), "Fit notes could not be written.")
+        # Skipped notes are already a warning, so they are said once, as a warning.
+        skipped = "Fit notes: ai.send_resume is not true, so the resume was not sent"
+        self.assertEqual(first({"status": "skipped", "message": "ai.send_resume is not true"}, [skipped]),
+                         f"1 warning: {skipped}.")
+        # A note that needed a second try was still written.
+        self.assertEqual(first({"status": "ok", "notes": 2, "retried": 1, "postings": 2}),
+                         "Reviewed 270 jobs across 105 searches.")
+
+    def test_warnings_are_counted_shortened_and_lose_folder_paths(self):
+        self.summary.update(incomplete=True, failed_searches=["'budget' (Remote)"], search_warnings=[
+            "Incomplete run: 1 search failed after retries ('budget' (Remote)). Postings only those searches find "
+            "are missing from this run, and nothing is reported as dropped. The next run searches them again.",
+            "Fit notes: ai.resume: /Users/someone/Library/CloudStorage/resumes/final resume.pdf was not found " + "x " * 200,
+            "Second warning."])
+        self.write_summary()
+        body = self.previews()["text"]
+        self.assertIn("2 warnings. The first: Fit notes: ai.resume: final resume.pdf was not found x x", body)
+        self.assertIn("… The rest are in usajobs_last_run.json.", body)
+        self.assertNotIn("/Users/someone", body)
+        self.assertNotIn("Second warning", body)
+        # The incomplete run keeps its own paragraph and is not counted again.
+        self.assertEqual(body.count("Incomplete run"), 1)
+
+
+class HideFitLevelsTests(DeliveryFixture):
+    """delivery.hide_fit_levels leaves postings out of the message lists, never out of the counts or reports."""
+
+    def setUp(self):
+        super().setUp()
+        base = self.summary["matches"][0]
+        levels = ["Strong", "Unlikely", "Unlikely", "Stretch", "", "Unlikely"]
+        matches = [{**base, "title": f"Match {i}", "ai_level": level, "url": f"https://www.usajobs.gov/job/{100 + i}"}
+                   for i, level in enumerate(levels)]
+        matches[5]["your_status"] = "Watching"  # a decision you recorded keeps it listed
+        near = [{**base, "title": f"Near {i}", "ai_level": level, "flags": ["NEW"], "exclusion_reasons": ["Pay"],
+                 "url": f"https://www.usajobs.gov/job/{200 + i}"}
+                for i, level in enumerate(["Possible", "Unlikely", "Unlikely", "Stretch", "Unlikely"])]
+        self.summary.update(matches=matches, matches_after_final_filters=6, near_misses_reported=9,
+                            top_near_misses=near, watch_list_count=1, closing_soon=2,
+                            watch_list=[{**base, "title": "Watch 0", "ai_level": "Unlikely"}],
+                            closing_soon_jobs=[{**matches[1], "list": "match", "days_left": 1},
+                                               {**matches[0], "list": "match", "days_left": 2}])
+        self.write_summary()
+
+    def preview(self, **options):
+        self.set_delivery({**self.channels, "near_misses": "all", **options})
+        self.assertEqual(self.deliver(dry_run=True)["status"], "preview")
+        return BytesParser(policy=policy.default).parsebytes(
+            (self.run_dir / "delivery-preview" / "email.eml").read_bytes())
+
+    def body(self, **options):
+        message = self.preview(**options)
+        return str(message["Subject"]), message.get_body(preferencelist=("plain",)).get_content()
+
+    def test_default_lists_every_level(self):
+        _, body = self.body()
+        for title in ("Match 1", "Match 3", "Near 1", "Watch 0"):
+            self.assertIn(title, body)
+        self.assertNotIn("not shown", body)
+
+    def test_hidden_levels_are_counted_and_subject_stays_true(self):
+        before = (self.run_dir / runner.SUMMARY).read_bytes()
+        default_subject, _ = self.body()
+        subject, body = self.body(hide_fit_levels=["stretch", "unlikely"])
+        self.assertEqual(subject, default_subject)
+        self.assertIn("6 matches · 1 watch · 9 near misses · 2 closing soon", subject)
+        self.assertIn("Matches: 6.", body)
+        for shown in ("Match 0", "Match 4", "Match 5", "Near 0"):
+            self.assertIn(shown, body)
+        for hidden in ("Match 1", "Match 2", "Match 3", "Near 1", "Near 4", "Watch 0"):
+            self.assertNotIn(hidden, body)
+        closing = body[body.index("CLOSING SOON"):body.index("MATCHES")]
+        self.assertIn("Match 0", closing)
+        self.assertIn("1 unlikely fit not shown (see the reports).", closing)
+        self.assertIn("1 stretch and 2 unlikely fits not shown (see the reports).", body)
+        self.assertIn("1 unlikely fit not shown (see the reports).", body[body.index("WATCH LIST"):])
+        # 9 near misses: 1 listed, 4 hidden from the top five, 4 more beyond them.
+        near = body[body.index("NEAR MISSES"):]
+        self.assertIn("4 more in the reports.\r\n1 stretch and 3 unlikely fits not shown (see the reports).", near)
+        # The run summary and the attached reports are untouched.
+        self.assertEqual((self.run_dir / runner.SUMMARY).read_bytes(), before)
+        attached = sorted(part.get_content() for part in self.preview().iter_attachments())
+        self.assertEqual(attached, sorted((self.run_dir / name).read_bytes() for name in OFFICE_REPORTS))
+
+    def test_chat_and_new_near_misses_follow_the_setting(self):
+        self.set_delivery({"discord": {}, "hide_fit_levels": ["unlikely"]})
+        self.deliver()
+        content = json.loads(self.http.call_args.args[0].data)["content"]
+        self.assertNotIn("Match 2", content)
+        self.assertIn("Match 3", content)
+        self.assertIn("3 unlikely fits not shown (see the reports).", content)  # new near misses
+        self.assertIn("1 unlikely fit not shown (see the reports).", content)
+
+    def test_webhook_lists_the_same_postings_as_the_messages(self):
+        # #66's document lists what the messages list, so it follows #64's setting too; counts stay whole.
+        self.set_delivery({"webhook": {}, "near_misses": "all", "hide_fit_levels": ["stretch", "unlikely"]})
+        self.assertEqual(self.deliver()["status"], "accepted")
+        body = json.loads(self.http.call_args.args[0].data)
+        self.assertEqual(body["settings"]["hide_fit_levels"], ["stretch", "unlikely"])
+        # (These fixture postings have no control numbers, so the closing-soon copy of Match 0 isn't merged.)
+        self.assertEqual(list(dict.fromkeys(p["title"] for p in body["postings"])),
+                         ["Match 0", "Match 4", "Match 5", "Near 0"])
+        self.assertEqual((body["counts"]["matches"], body["counts"]["near_misses"]), (6, 9))
+
+    def test_a_section_with_every_posting_hidden_keeps_its_count(self):
+        self.summary["matches"] = [dict(m, ai_level="Unlikely", your_status="") for m in self.summary["matches"]]
+        self.summary["closing_soon_jobs"] = []
+        self.write_summary()
+        _, body = self.body(hide_fit_levels=["unlikely"])
+        self.assertIn("MATCHES\r\n6 unlikely fits not shown (see the reports).", body)
+
+    def test_setting_is_checked(self):
+        for value in (["Unlikely"], ["maybe"], "unlikely", [1]):
+            with self.subTest(value=value), self.assertRaises(ConfigError):
+                self.set_delivery({**self.channels, "hide_fit_levels": value})
+
+
+def posting(number, title, **extra):
+    return {"control_number": str(number), "title": title, "agency": "Example agency", "pay_plan": "GS",
+            "grade": "13", "close_date": "2026-10-20T23:59:59.9970", "flags": [],
+            "url": f"https://www.usajobs.gov/job/{number}", **extra}
+
+
+class GenericWebhookTests(DeliveryFixture):
+    channels = {"webhook": {}}
+
+    def sent(self, index=0):
+        request = self.http.call_args_list[index].args[0]
+        return request, json.loads(request.data)
+
+    def test_posts_versioned_json_once_without_a_signature_by_default(self):
+        result = self.deliver()
+        self.assertEqual(result["status"], "accepted", result)
+        self.assertIn("The webhook accepted the message", result["message"] + json.dumps(result["channels"]))
+        request, body = self.sent()
+        self.assertEqual((request.full_url, request.get_method()), (HOOK, "POST"))
+        self.assertEqual(request.get_header("Content-type"), "application/json")
+        self.assertIsNone(request.get_header("X-usajobs-monitor-signature"))
+        self.assertTrue(self.http.call_args.args[2], "a public https URL goes through the proxy")
+        self.assertEqual((body["schema"], body["run_id"], body["status"], body["preview"]),
+                         ("usajobs-monitor/run/v1", "test-run", "ok", False))
+        self.assertEqual(body["profile"], "usajobs-monitor")
+        self.assertEqual(body["finished_at"], "2026-10-02T17:00:00-04:00")
+        self.assertIsNotNone(datetime.fromisoformat(body["generated_at"]).utcoffset())
+        self.assertEqual(body["counts"]["jobs_reviewed"], 270)
+        self.assertEqual(body["counts"]["matches"], 1)
+        self.assertEqual(body["settings"], {"max_items": 5, "near_misses": "new", "hide_fit_levels": []})
+        self.assertEqual(body["postings"][0]["url"], "https://www.usajobs.gov/job/123456789")
+        self.assertEqual(self.ledger("webhook")["status"], "accepted")
+        self.assertEqual(self.deliver()["status"], "already_accepted")
+        self.assertEqual(self.http.call_count, 1)
+        written = json.dumps(result) + (self.run_dir / "delivery-webhook.json").read_text()
+        self.assertNotIn("hook-token-secret", written)
+
+    def test_signature_is_hmac_sha256_of_the_exact_body(self):
+        self.env["USAJOBS_WEBHOOK_SECRET"] = "signing-secret"
+        self.assertEqual(self.deliver()["status"], "accepted")
+        request, _ = self.sent()
+        expected = hmac.new(b"signing-secret", request.data, hashlib.sha256).hexdigest()
+        self.assertEqual(request.get_header("X-usajobs-monitor-signature"), f"sha256={expected}")
+        self.assertNotIn(b"signing-secret", request.data)
+        self.assertNotIn("signing-secret", (self.run_dir / "delivery-webhook.json").read_text())
+
+    def test_custom_variable_names(self):
+        self.env["MY_HOOK"] = self.env.pop("USAJOBS_WEBHOOK_URL")
+        self.env["MY_HOOK_KEY"] = "other-secret"
+        self.set_delivery({"webhook": {"url_env": "MY_HOOK", "secret_env": "MY_HOOK_KEY"}})
+        self.assertEqual(self.deliver()["status"], "accepted")
+        request, _ = self.sent()
+        self.assertTrue(request.get_header("X-usajobs-monitor-signature").startswith("sha256="))
+
+    def test_postings_follow_max_items_and_near_misses_and_keep_deadlines(self):
+        matches = [posting(100 + i, f"Match {i}", flags=["NEW"] if i == 0 else []) for i in range(4)]
+        matches[0].update(location="Denver, Colorado", pay_min=99000, pay_max=128000, ai_level="Possible",
+                          ai_note="Meets the specialized experience.", ai_gap="Supervision (not on resume)")
+        late = dict(matches[3], flags=["CLOSING SOON"], list="match", days_left=1)
+        self.summary.update(
+            matches=matches, matches_after_final_filters=4, watch_list_count=1,
+            watch_list=[posting(200, "Watch", exclusion_reasons=["Pay"])],
+            top_near_misses=[posting(300, "Old near"), posting(301, "New near", flags=["NEW"])],
+            closing_soon_jobs=[late], closing_soon=1,
+            new_since_last_run={"matches": 1, "watch_list": 0, "near_misses": 1})
+        self.write_summary()
+        self.set_delivery({"webhook": {}, "max_items": 2})
+        self.deliver()
+        _, body = self.sent()
+        listed = [(p["control_number"], p["category"]) for p in body["postings"]]
+        self.assertEqual(listed, [("100", "match"), ("101", "match"), ("200", "watch"), ("301", "near_miss"),
+                                  ("103", "match")])
+        first = body["postings"][0]
+        self.assertEqual({key: first[key] for key in ("title", "agency", "location", "grade", "pay_min", "pay_max",
+                                                      "close_date", "new", "closing_soon")},
+                         {"title": "Match 0", "agency": "Example agency", "location": "Denver, Colorado",
+                          "grade": "GS-13", "pay_min": 99000, "pay_max": 128000, "close_date": "2026-10-20",
+                          "new": True, "closing_soon": False})
+        self.assertEqual(first["ai_fit"], {"level": "possible", "note": "Meets the specialized experience.",
+                                           "main_gap": "Supervision (not on resume)"})
+        self.assertIsNone(body["postings"][1]["ai_fit"])
+        self.assertIsNone(body["postings"][1]["location"])
+        self.assertTrue(body["postings"][-1]["closing_soon"])
+        self.assertEqual((body["counts"]["new_matches"], body["counts"]["closing_soon"]), (1, 1))
+
+        (self.run_dir / "delivery-webhook.json").unlink()
+        self.http.reset_mock()
+        self.set_delivery({"webhook": {}, "max_items": 2, "near_misses": "all"})
+        self.deliver()
+        _, body = self.sent()
+        self.assertEqual([p["title"] for p in body["postings"] if p["category"] == "near_miss"],
+                         ["Old near", "New near"])
+        self.assertEqual(body["settings"], {"max_items": 2, "near_misses": "all", "hide_fit_levels": []})
+
+    def test_untrusted_links_and_missing_values_are_null(self):
+        self.summary["matches"][0].update(url="https://evil.example/job/1", close_date="soon", grade="Not listed",
+                                          pay_min="lots", pay_max=True)
+        self.write_summary()
+        self.deliver()
+        request, body = self.sent()
+        self.assertNotIn(b"evil.example", request.data)
+        entry = body["postings"][0]
+        self.assertEqual([entry[key] for key in ("url", "close_date", "grade", "pay_min", "pay_max", "control_number")],
+                         [None, None, None, None, None, None])
+
+    def test_applications_are_listed_without_your_notes(self):
+        self.summary["applications_in_progress"] = [{
+            "control_number": "812345600", "title": "Program analyst", "agency": "Example agency",
+            "status": "interview", "applied_on": "2026-08-01", "days_since_applied": 62, "last_update": "2026-08-20",
+            "days_since_update": 43, "stale": True, "list": "match", "note": "private note text",
+            "url": "https://www.usajobs.gov/job/812345600"}]
+        self.write_summary()
+        self.deliver()
+        request, body = self.sent()
+        self.assertEqual(body["applications"], [{
+            "control_number": "812345600", "title": "Program analyst", "agency": "Example agency",
+            "status": "interview", "applied_on": "2026-08-01", "days_since_applied": 62,
+            "last_update": "2026-08-20", "days_since_update": 43, "stale": True, "category": "match",
+            "url": "https://www.usajobs.gov/job/812345600"}])
+        self.assertEqual(body["counts"]["applications_in_progress"], 1)
+        self.assertNotIn(b"private note text", request.data)
+
+    def test_failure_notice_carries_only_the_fixed_text(self):
+        self.summary = {"status": "error", "run_id": "test-run", "finished_at": self.summary["finished_at"],
+                        "error": "Traceback: secret detail"}
+        self.manifest.update(status="error", attachments=[], failure_message=runner.FAILURE_MESSAGE)
+        self.write_summary()
+        self.assertEqual(self.deliver()["status"], "accepted")
+        request, body = self.sent()
+        self.assertEqual((body["status"], body["message"], body["counts"], body["postings"], body["applications"]),
+                         ("error", runner.FAILURE_MESSAGE, None, [], []))
+        self.assertIn("run failed", body["headline"])
+        self.assertNotIn(b"secret detail", request.data)
+
+    def test_preview_is_marked_and_needs_no_secrets(self):
+        self.env = {}
+        self.assertEqual(self.deliver(dry_run=True)["status"], "preview")
+        body = json.loads((self.run_dir / "delivery-preview" / "webhook.json").read_text())
+        self.assertTrue(body["preview"])
+        self.assertTrue(body["headline"].startswith("PREVIEW"))
+        self.assertEqual(body["profile"], "usajobs-monitor")
+        self.http.assert_not_called()
+
+    def test_plain_http_only_on_your_own_network(self):
+        for url in ("http://192.168.1.20:8123/api/webhook/tok", "http://n8n:5678/webhook/tok",
+                    "http://homeassistant.local:8123/api/webhook/tok", "http://localhost:5678/hook",
+                    "http://[::1]:8080/hook", "http://host.docker.internal:5678/hook"):
+            with self.subTest(url=url):
+                self.env["USAJOBS_WEBHOOK_URL"] = url
+                for ledger in self.run_dir.glob("delivery-*.json"):
+                    ledger.unlink()
+                self.http.reset_mock()
+                self.assertEqual(self.deliver()["status"], "accepted")
+                self.assertEqual(self.http.call_args.args[0].full_url, url)
+                self.assertFalse(self.http.call_args.args[2], "your own network skips the proxy")
+        self.http.reset_mock()
+        for url in ("http://automation.example.com/hook/tok-secret", "http://8.8.8.8/hook/tok-secret",
+                    "ftp://automation.example.com/tok-secret", "https://user:tok-secret@automation.example.com/",
+                    "https://automation.example.com:99999/tok-secret", "https://automation.example.com/tok secret",
+                    "https:///tok-secret"):
+            with self.subTest(url=url):
+                self.env["USAJOBS_WEBHOOK_URL"] = url
+                (self.run_dir / "delivery-webhook.json").unlink(missing_ok=True)
+                result = self.deliver()
+                self.assertEqual(result["status"], "failed")
+                self.assertIn("USAJOBS_WEBHOOK_URL", result["message"])
+                self.assertNotIn("tok-secret", json.dumps(result))
+        self.http.assert_not_called()
+
+    def test_missing_url_names_the_variable(self):
+        del self.env["USAJOBS_WEBHOOK_URL"]
+        result = self.deliver()
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("USAJOBS_WEBHOOK_URL", result["message"])
+        rows = dict(delivery.check_channels(self.settings.config, {}))
+        self.assertIn("USAJOBS_WEBHOOK_URL", rows["webhook"])
+        self.assertEqual(dict(delivery.check_channels(self.settings.config, {"USAJOBS_WEBHOOK_URL": HOOK})),
+                         {"webhook": "ready"})
+        self.http.assert_not_called()
+
+    def test_url_or_secret_in_config_file_is_an_error(self):
+        for key, variable in (("url", "USAJOBS_WEBHOOK_URL"), ("secret", "USAJOBS_WEBHOOK_SECRET")):
+            with self.subTest(key=key), self.assertRaises(ConfigError) as caught:
+                validate_config({**MINIMAL, "delivery": {"webhook": {key: "value-secret"}}})
+            self.assertIn(variable, str(caught.exception))
+            self.assertNotIn("value-secret", str(caught.exception))
+        with self.assertRaises(ConfigError):
+            validate_config({**MINIMAL, "delivery": {"webhook": {"secret_env": "not a name"}}})
+
+    def test_server_errors_retry_and_rejections_stop(self):
+        self.http.side_effect = [urllib.error.HTTPError(HOOK, 503, "secret", {}, None), http_response(202)]
+        result = self.deliver()
+        self.assertEqual(result["status"], "accepted", result)
+        self.assertEqual(self.http.call_count, 2)
+        self.assertEqual(self.sent(0)[0].data, self.sent(1)[0].data, "a retry sends the same body")
+        (self.run_dir / "delivery-webhook.json").unlink()
+        self.http.reset_mock()
+        self.http.side_effect = [urllib.error.HTTPError(HOOK, 401, "secret", {}, None)]
+        result = self.deliver()
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("The webhook rejected the message (HTTP 401)", result["message"])
+        self.assertEqual(self.http.call_count, 1)
+
+    def test_timeout_after_sending_is_unknown_and_not_resent(self):
+        self.http.side_effect = urllib.error.URLError(socket.timeout("secret"))
+        self.assertEqual(self.deliver()["status"], "unknown")
+        self.assertEqual(self.deliver()["status"], "unknown")
+        self.assertEqual(self.http.call_count, 1)
+
+
 class RunnerDeliveryTests(DeliveryFixture):
     channels = {"discord": {}}
 
@@ -560,6 +949,29 @@ class RunnerDeliveryTests(DeliveryFixture):
         self.assertIn("run failed", body["content"])
         self.assertNotIn("secret detail", body["content"])
         self.assertFalse((reports / OFFICE_REPORTS[0]).exists())
+
+    def test_failure_reason_stays_local_and_out_of_the_notice(self):
+        reports = self.base / "reports"
+        settings = Settings(config=self.settings.config, config_path=self.settings.config_path,
+                            reports_dir=reports, decisions_path=self.base / "d.csv", resume_folder=None)
+
+        def bad_key(settings, out):
+            from usajobs_monitor import api
+            try:
+                raise urllib.error.HTTPError(api.USAJOBS_SEARCH_URL, 401, "Unauthorized", None, None)
+            except urllib.error.HTTPError as exc:
+                raise api.SearchFailed(4, 4) from exc
+        with patch.object(runner, "run_search", side_effect=bad_key):
+            code, outcome = runner.run(settings, lambda run_dir: delivery.deliver(run_dir, settings, env=self.env))
+        self.assertEqual((code, outcome["delivery_status"]), (1, "accepted"))
+        detail = outcome["search_failure"]["detail"]
+        self.assertIn("HTTP 401", detail)
+        content = json.loads(self.http.call_args.args[0].data)["content"]
+        self.assertIn("run failed", content)
+        # The run id holds the start time (a run at 04:01 UTC has "T0401"), so it is left out of the check.
+        content = content.replace(f"Run: {Path(outcome['run_directory']).name}", "")
+        for leaked in ("401", "Unauthorized", "USAJOBS_API_KEY", "4 of 4"):
+            self.assertNotIn(leaked, content)
 
 
 if __name__ == "__main__":

@@ -1,18 +1,26 @@
 """Generated report text, plus an offline end-to-end run that must pass validation."""
 
-from datetime import datetime
+import csv
+from datetime import date, datetime
 import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest import mock
 import zipfile
 
-from usajobs_monitor import api, runner
+from openpyxl import load_workbook
+
+from usajobs_monitor import api, reports, runner, tracking
 from usajobs_monitor.config import load_settings
+from usajobs_monitor.digest import build_digest, html_text, plain_text
 from usajobs_monitor.reasons import Reason, Code
 from usajobs_monitor.reports import active_filters_text, format_timestamp
+from usajobs_monitor.review import ReviewResult
 from usajobs_monitor.tracking import watch_list_label
+
+from support import validated
 
 ROOT = Path(__file__).resolve().parent.parent
 ENV = {"USAJOBS_EMAIL": "e@example.com", "USAJOBS_API_KEY": "key"}
@@ -39,6 +47,7 @@ class FilterTextTests(unittest.TestCase):
         self.assertIn("competitive-service profile", text)
         self.assertIn("0905, 0510, 0511", text)
         self.assertIn("EM, EO", text)
+        self.assertIn("excluded when the posting is not on a numbered grade scale", text)
         self.assertIn("grade 15", text)
         self.assertIn("job_decisions.csv", text)
         self.assertNotIn("Regulatory Commission", text)
@@ -134,6 +143,154 @@ class EndToEndTests(unittest.TestCase):
             self.assertIn('"jobs"', (reports / runner.HISTORY).read_text())
             with zipfile.ZipFile(reports / "usajobs_briefing.docx") as docx:
                 self.assertIn("couldn", docx.read("word/document.xml").decode())
+
+
+# Text that spreadsheet apps would run as a formula, in every field a posting, your decisions file or the AI fills.
+FORMULAS = ['=HYPERLINK("http://example.invalid","click")', "=1+1", "+1+1", "-1+1", "@SUM(A1)", "\t=1+1", "\r=1+1"]
+CREDIT = "Source: USAJOBS (usajobs.gov), retrieved November 23, 2026. Not affiliated with or endorsed by OPM or USAJOBS."
+
+
+def tracked(number, title, *, agency="Example Agency", reasons=(), pay=("90000", "120000")):
+    job = {"PositionTitle": title, "OrganizationName": agency, "DepartmentName": "Department of Example",
+           "PositionURI": f"https://www.usajobs.gov/job/{number}", "JobGrade": [{"Code": "GS"}],
+           "PositionRemuneration": [{"MinimumRange": pay[0], "MaximumRange": pay[1], "RateIntervalCode": "PA"}],
+           "PublicationStartDate": "2026-11-02T00:00:00.0000", "ApplicationCloseDate": "2026-11-30T23:59:59.9970",
+           "UserArea": {"Details": {"LowGrade": "13", "HighGrade": "14"}}}
+    return ReviewResult(job=job, kept=not reasons, reasons=list(reasons), score=5)
+
+
+class ReportFileTests(unittest.TestCase):
+    """The Excel tracker, CSV, HTML and Word reports written straight from a run's view."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        self.now = datetime(2026, 11, 23, 9, 5)
+
+    def write(self, profile=None, title="Budget jobs"):
+        config = validated({"profile": profile or {}, "report": {"title": title}})
+        results = [tracked(111, FORMULAS[0], agency="=1+1"),
+                   tracked(222, "Budget Analyst", pay=("", "")),
+                   tracked(333, "-Budget Officer", reasons=[Reason(Code.SALARY, "=too low")])]
+        decisions = {"111": {"status": "applied", "note": "@note", "title": "+title", "agency": "-agency",
+                             "applied_on": "2026-11-20", "decided_on": "2026-11-20"}}
+        view = tracking.build_view(results, config, None, decisions, date(2026, 11, 23), "run-1")
+        view.fits = {"111": "strong"}
+        view.fit_gaps = {"111": "=gap"}
+        view.fit_summaries = {"111": "-summary"}
+        view.dropped = [{"title": "\t=dropped", "agency": "+agency", "list": "match", "reason": "closed",
+                         "close_date": "2026-11-20T23:59:59.9970", "url": "https://www.usajobs.gov/job/999",
+                         "control_number": "999"}]
+        paths = {name: self.folder / name for name in reports.FORMAT_FILES.values()}
+        reports.write_excel(paths[reports.EXCEL_NAME], results, config, [], 1, view, Path("d.csv"), self.now)
+        reports.write_csv(paths[reports.CSV_NAME], results, view)
+        reports.write_html(paths[reports.HTML_NAME], results, config, 1, view, "d.csv", self.now)
+        reports.write_word(paths[reports.WORD_NAME], results, config, [Path("a.pdf")], 1, view, "d.csv", self.now)
+        return paths
+
+    def test_excel_text_never_becomes_a_formula(self):
+        path = self.write(title="=1+1 jobs")[reports.EXCEL_NAME]
+        with zipfile.ZipFile(path) as archive:
+            for name in archive.namelist():
+                if name.startswith("xl/worksheets/"):
+                    self.assertIsNone(re.search(r"<f[ >]", archive.read(name).decode()), name)
+        book = load_workbook(path)
+        self.assertEqual(book.sheetnames, ["Tracker", "Watch List", "Near Misses", "Dropped", "Applications", "Summary"])
+        seen = set()
+        for sheet in book:
+            for row in sheet.iter_rows():
+                for cell in row:
+                    if isinstance(cell.value, str):
+                        self.assertEqual(cell.data_type, "s", (sheet.title, cell.coordinate, cell.value))
+                        risky = cell.value.startswith(reports.FORMULA_PREFIXES)
+                        self.assertEqual(cell.quotePrefix, risky, (sheet.title, cell.coordinate, cell.value))
+                        seen.add(cell.value)
+        # Shown exactly as written: no apostrophe or other mark added to the text.
+        self.assertLessEqual({FORMULAS[0], "=1+1", "-Budget Officer", "=too low", "=gap", "\t=dropped", "+agency",
+                              "+title", "=1+1 jobs"}, seen)
+
+    def test_excel_pay_and_dates_are_numbers_and_dates(self):
+        book = load_workbook(self.write()[reports.EXCEL_NAME])
+        sheet = book["Tracker"]
+        headers = [cell.value for cell in sheet[1]]
+        self.assertEqual(headers[headers.index("Salary"):headers.index("Close Date") + 1],
+                         ["Salary", "Min Annual Pay", "Max Annual Pay", "Open Date", "Close Date"])
+        self.assertNotIn("Raise at Max Pay", headers)
+        rows = {row[headers.index("Control Number")].value: row for row in sheet.iter_rows(min_row=2)}
+
+        def cell(number, header):
+            return rows[number][headers.index(header)]
+
+        self.assertEqual((cell("111", "Min Annual Pay").value, cell("111", "Max Annual Pay").value), (90000, 120000))
+        self.assertEqual(cell("111", "Max Annual Pay").number_format, '"$"#,##0')
+        self.assertEqual(cell("111", "Open Date").value, datetime(2026, 11, 2))
+        self.assertEqual(cell("111", "Close Date").value, datetime(2026, 11, 30))
+        self.assertEqual(cell("111", "Close Date").number_format, "yyyy-mm-dd")
+        self.assertIsNone(cell("222", "Max Annual Pay").value)  # pay not posted is blank, not $0
+        dropped = book["Dropped"]
+        self.assertEqual(dropped.cell(2, 4).value, datetime(2026, 11, 20))
+        facts = dict(book["Summary"].iter_rows(values_only=True))
+        self.assertTrue(facts["Resumes"].startswith("Resumes: the AI compared your resume with 1 posting;"))
+
+    def test_raise_over_current_salary_when_set(self):
+        paths = self.write({"current_salary": 100000})
+        sheet = load_workbook(paths[reports.EXCEL_NAME])["Tracker"]
+        headers = [cell.value for cell in sheet[1]]
+        self.assertEqual(headers[headers.index("Max Annual Pay") + 1:headers.index("Open Date")],
+                         ["Raise at Max Pay", "Raise at Max Pay (%)"])
+        row = next(r for r in sheet.iter_rows(min_row=2) if r[headers.index("Control Number")].value == "111")
+        dollars, share = row[headers.index("Raise at Max Pay")], row[headers.index("Raise at Max Pay (%)")]
+        self.assertEqual((dollars.value, share.value), (20000, 0.2))
+        self.assertEqual(share.number_format, "+0.0%;-0.0%;0.0%")
+        self.assertIn("Raise at max pay:</b> +$20,000 (+20.0%)", paths[reports.HTML_NAME].read_text())
+        with zipfile.ZipFile(paths[reports.WORD_NAME]) as archive:
+            self.assertIn("Raise at max pay: +$20,000 (+20.0%)", archive.read("word/document.xml").decode())
+        self.assertEqual(reports.raise_text(tracked(1, "x").job, 150000), "-$30,000 (-20.0%)")
+        self.assertEqual(reports.raise_text(tracked(1, "x", pay=("", "")).job, 150000), "")
+
+    def test_no_raise_without_current_salary(self):
+        paths = self.write()
+        self.assertNotIn("Raise at max pay", paths[reports.HTML_NAME].read_text())
+        with zipfile.ZipFile(paths[reports.WORD_NAME]) as archive:
+            self.assertNotIn("Raise at max pay", archive.read("word/document.xml").decode())
+
+    def test_csv_keeps_its_columns_and_adds_numbers_at_the_end(self):
+        path = self.write({"current_salary": 100000})[reports.CSV_NAME]
+        rows = list(csv.reader(path.read_text(encoding="utf-8-sig").splitlines()))
+        width = len(reports.EXCEL_HEADERS)
+        # Then the posting details (#65), which come after these.
+        self.assertEqual(rows[0], ["List", *reports.EXCEL_HEADERS[1:],
+                                   "Min Annual Pay", "Max Annual Pay", "Open Date", "Close Date (ISO)",
+                                   *(name for name, _ in reports.DETAIL_COLUMNS)])
+        row = next(r for r in rows if r[rows[0].index("Control Number")] == "111")
+        self.assertEqual(row[rows[0].index("Close Date")], "2026-11-30T23:59:59.9970")
+        self.assertEqual(row[rows[0].index("Title")], "'" + FORMULAS[0])
+        self.assertEqual(row[width:width + 4], ["90000", "120000", "2026-11-02", "2026-11-30"])
+        unposted = next(r for r in rows if r[rows[0].index("Control Number")] == "222")
+        self.assertEqual(unposted[width:width + 2], ["", ""])
+
+    def test_reports_credit_usajobs_and_link_each_job(self):
+        paths = self.write()
+        page = paths[reports.HTML_NAME].read_text()
+        self.assertIn(CREDIT, page)
+        for number in ("111", "222", "333", "999"):
+            self.assertIn(f'href="https://www.usajobs.gov/job/{number}"', page)
+        with zipfile.ZipFile(paths[reports.WORD_NAME]) as archive:
+            document = archive.read("word/document.xml").decode()
+        self.assertIn(CREDIT, document)
+        self.assertNotIn("on file", document)
+
+    def test_digest_credits_usajobs_on_a_good_run_only(self):
+        summary = {"jobs_reviewed": 1, "usajobs_searches": 1, "matches_after_final_filters": 0,
+                   "target_agency_matches": 0, "near_misses_reported": 0, "matches": []}
+        finished = datetime(2026, 11, 23, 9, 5)
+        good = build_digest({"status": "ok", "run_id": "r1"}, summary, finished)
+        self.assertIn(CREDIT, plain_text(good))
+        self.assertIn(CREDIT, html_text(good))
+        self.assertTrue(plain_text(good).endswith(CREDIT + "\n\nRun: r1\n"))
+        failed = build_digest({"status": "error", "run_id": "r2"}, {}, finished)
+        self.assertNotIn("Source: USAJOBS", plain_text(failed) + html_text(failed))
 
 
 class ReasonTests(unittest.TestCase):

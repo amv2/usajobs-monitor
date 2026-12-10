@@ -10,8 +10,11 @@ from typing import Any
 from .config import current_agency_terms, scoring
 from .jobs import (
     GS_SCALE_PAY_PLANS,
+    NO,
     NON_PERMANENT_OFFERING_CODES,
     PERMANENT_OFFERING_CODE,
+    TRAVEL_LEVELS,
+    YES,
     as_text,
     collect_text,
     details,
@@ -20,6 +23,7 @@ from .jobs import (
     job_category_codes,
     job_pay_plans,
     mapping_list,
+    posting_details,
     salary_upper,
     series_label,
 )
@@ -270,17 +274,51 @@ def appointment_type_reason(job: dict[str, Any], temporary_terms: list[str]) -> 
     return None
 
 
+def configured_pay_plans(filters: dict[str, Any]) -> set[str]:
+    """``filters.excluded_pay_plans``, upper-cased."""
+    return {str(plan).strip().upper() for plan in filters.get("excluded_pay_plans", []) if str(plan).strip()}
+
+
 def pay_plan_reason(job: dict[str, Any], filters: dict[str, Any]) -> Reason | None:
     """One reason for executive pay plans: built-in SES equivalents plus configured plans."""
     plans = {plan.upper() for plan in job_pay_plans(job)}
     senior = SENIOR_EXECUTIVE_PAY_PLANS if filters["exclude_senior_executive"] else set()
-    extra = {str(plan).strip().upper() for plan in filters.get("excluded_pay_plans", []) if str(plan).strip()}
+    extra = configured_pay_plans(filters)
     hits = sorted(plans & (senior | extra))
     if not hits:
         return None
     if plans & senior:
         return Reason(Code.SENIOR_EXEC_PAY_PLAN, f"senior executive pay plan ({', '.join(hits)})")
     return Reason(Code.EXCLUDED_PAY_PLAN, f"excluded pay plan ({', '.join(hits)})")
+
+
+def on_graded_scale(job: dict[str, Any], filters: dict[str, Any]) -> bool:
+    """True when the posting sits on a numbered grade scale: it lists a pay plan, none
+    of its pay plans is executive (built-in or ``excluded_pay_plans``), and it posts a
+    whole-number grade of 1 or more. GS-15, GG-14 and agency scales such as SK-16 or
+    CG-15 qualify. SES and its equivalents post grade "00", lettered bands (FV-K) and
+    administratively set pay post no usable number, and a posting with no pay plan
+    can't be placed on any scale, so none of those qualify."""
+    plans = {plan.upper() for plan in job_pay_plans(job)}
+    if not plans or plans & (SENIOR_EXECUTIVE_PAY_PLANS | configured_pay_plans(filters)):
+        return False
+    return any(number >= 1 for number in grade_numbers(job))
+
+
+def senior_title_reason(job: dict[str, Any], filters: dict[str, Any]) -> Reason | None:
+    """Executive title terms, for executive jobs the pay plan doesn't reveal.
+
+    Title only: reporting-line boilerplate ("reports to the Deputy Director") must
+    not exclude ordinary analyst postings. A posting on a numbered grade scale is
+    not an executive job whatever its title, so a GS-15 "Deputy Director, Office of
+    Budget" is screened like any other posting; the terms apply only when the pay
+    plan is missing, executive, or has no usable grade.
+    """
+    if not filters["exclude_senior_executive"] or on_graded_scale(job, filters):
+        return None
+    if not contains_any(as_text(job.get("PositionTitle")), filters.get("senior_executive_terms", [])):
+        return None
+    return Reason(Code.SENIOR_EXEC_TITLE, "senior executive or director-level title, not on a graded pay scale")
 
 
 def gs_grade_reason(job: dict[str, Any], min_grade: int | None) -> Reason | None:
@@ -312,6 +350,31 @@ def pay_reason(job: dict[str, Any], filters: dict[str, Any]) -> Reason | None:
     return None
 
 
+def posting_detail_reasons(job: dict[str, Any], filters: dict[str, Any]) -> list[Reason]:
+    """Reasons from the optional telework, remote, clearance, travel and supervisory filters.
+    A detail the posting doesn't give never excludes it."""
+    found = posting_details(job)
+    reasons = []
+    # A remote job has no duty station to telework from, so USAJOBS often marks it not
+    # telework eligible; it still meets a telework requirement.
+    if filters.get("require_telework") and found.telework == NO and found.remote != YES:
+        reasons.append(Reason(Code.NO_TELEWORK, "not telework eligible"))
+    if filters.get("require_remote") and found.remote == NO:
+        reasons.append(Reason(Code.NOT_REMOTE, "not a remote job"))
+    # Whole words, like the other exclusion phrases: "secret" matches "Top Secret/SCI", and "q" doesn't match "required".
+    if found.clearance and contains_any(found.clearance, filters.get("exclude_clearances", [])):
+        reasons.append(Reason(Code.EXCLUDED_CLEARANCE, f"excluded security clearance ({found.clearance})"))
+    limit = filters.get("max_travel")
+    if limit and found.travel and TRAVEL_LEVELS.index(found.travel) > TRAVEL_LEVELS.index(limit):
+        reasons.append(Reason(Code.TRAVEL, f"travel required: {found.travel} (your limit: {limit})"))
+    supervisory = filters.get("supervisory", "any")
+    if supervisory == "only" and found.supervisory == NO:
+        reasons.append(Reason(Code.NOT_SUPERVISORY, "not a supervisory position"))
+    elif supervisory == "exclude" and found.supervisory == YES:
+        reasons.append(Reason(Code.SUPERVISORY, "supervisory position"))
+    return reasons
+
+
 def review_job(job: dict[str, Any], config: dict[str, Any]) -> ReviewResult:
     filters = config["filters"]
     search = config["search"]
@@ -334,14 +397,9 @@ def review_job(job: dict[str, Any], config: dict[str, Any]) -> ReviewResult:
     if temporary_reason:
         reasons.append(temporary_reason)
 
-    plan_reason = pay_plan_reason(job, filters)
+    plan_reason = pay_plan_reason(job, filters) or senior_title_reason(job, filters)
     if plan_reason:
         reasons.append(plan_reason)
-    elif filters["exclude_senior_executive"] and contains_any(
-            as_text(job.get("PositionTitle")), filters.get("senior_executive_terms", [])):
-        # Title only: reporting-line boilerplate ("reports to the Deputy Director")
-        # must not exclude ordinary analyst postings.
-        reasons.append(Reason(Code.SENIOR_EXEC_TITLE, "senior executive or director-level title"))
 
     if occupational_mismatch(job, filters.get("mismatch_terms", []), filters.get("mismatch_job_series", [])):
         reasons.append(Reason(Code.OCCUPATION_MISMATCH, "obvious non-target occupational mismatch"))
@@ -355,6 +413,8 @@ def review_job(job: dict[str, Any], config: dict[str, Any]) -> ReviewResult:
         label = series_label(job, code)
         text_label = f"excluded occupational/job series {code} ({label})" if label else f"excluded occupational/job series {code}"
         reasons.append(Reason(Code.EXCLUDED_SERIES, text_label))
+
+    reasons.extend(posting_detail_reasons(job, filters))
 
     # Role signals: the title is the strongest evidence, then the job series,
     # then keyword phrases found anywhere in the announcement.

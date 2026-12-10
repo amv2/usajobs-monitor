@@ -7,8 +7,9 @@ to the configured provider only when ``ai.send_resume = true``.
 Providers are swappable (``ai.provider``):
 
 * ``"anthropic"`` (default): the Claude API through the ``anthropic`` package
-  from the ``ai`` extra. The key comes from ``ANTHROPIC_API_KEY`` (or
-  ``ai.api_key_env``) in the environment or the OS keychain.
+  from the ``anthropic`` extra (``ai`` includes it). The key comes from
+  ``ANTHROPIC_API_KEY`` (or ``ai.api_key_env``) in the environment or the OS
+  keychain.
 * ``"openai"``: any service or local server that speaks the OpenAI Chat
   Completions API (OpenAI, Gemini, OpenRouter, LM Studio, Ollama and others),
   at ``ai.base_url``, over the standard library. The key comes from
@@ -18,8 +19,10 @@ Providers are swappable (``ai.provider``):
   ``AI_PRESETS`` in config.py). They use that tool's own sign-in.
 * ``"command"``: any local program (``ai.command``), for example a local model
   runner. The prompt goes to its standard input and it prints the answer.
-* ``"package.module:factory"``: your own Python provider. ``factory(ai_config,
-  env)`` returns an object with ``complete(system, prompt) -> str``.
+* ``"package.module:factory"`` (deprecated, removed in 0.6; use ``"command"``
+  instead): your own Python provider. ``factory(ai_config, env)`` returns an
+  object with ``complete(system, prompt) -> str``. ``check-config`` and every
+  run warn when a profile uses one.
 
 All but ``anthropic`` and ``openai`` run code on this computer, so a profile
 alone can't turn them on: ``USAJOBS_ALLOW_AI_PROVIDER`` in the environment must
@@ -80,6 +83,9 @@ FIT_RAW_PREFIX = "usajobs_fit_raw_"
 RAW_REPLY_CHARS = 1_000_000
 # A provider answer that isn't the JSON asked for is asked for once more.
 ANSWER_ATTEMPTS = 2
+# Full-width punctuation (U+FF0C, U+FF1A, U+FF5B, U+FF5D) some models write in
+# place of JSON's own between fields; read as the ASCII ones outside strings.
+FULLWIDTH_JSON = {"\uff0c": ",", "\uff1a": ":", "\uff5b": "{", "\uff5d": "}"}
 PROMPT_VERSION = 3
 CACHE_KEEP_DAYS = 45
 FIELD_CHARS = 6000
@@ -461,14 +467,48 @@ def build_prompt(result: ReviewResult, resume: str, tier: str = "") -> str:
     return "".join(prompt_parts(result, resume, tier))
 
 
+def repaired_json(text: str) -> str:
+    """``text`` with full-width commas, colons and braces outside JSON strings
+    changed to the ASCII ones; some models write them between fields. Text inside
+    strings, escapes included, is never changed. Those characters are never valid
+    outside a string, so this only touches text that wasn't valid JSON."""
+    out = []
+    in_string = escaped = False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        else:
+            char = FULLWIDTH_JSON.get(char, char)
+        out.append(char)
+    return "".join(out)
+
+
+def answer_json(text: str) -> Any:
+    """The JSON object in a provider's answer, or None. Text that isn't JSON as
+    written is read once more after ``repaired_json``."""
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end <= start:
+        return None
+    candidate = text[start:end + 1]
+    for attempt in (candidate, repaired_json(candidate)):
+        try:
+            return json.loads(attempt)
+        except ValueError:
+            pass
+    return None
+
+
 def parse_fit(text: str, resume_names: list[str] | None = None) -> dict[str, Any]:
     """The provider's JSON answer, checked against FIT_SCHEMA's shape. ``resume_used``
     is kept only when it names one of ``resume_names``."""
-    start, end = text.find("{"), text.rfind("}")
-    try:
-        data = json.loads(text[start:end + 1]) if start != -1 and end > start else None
-    except ValueError:
-        data = None
+    data = answer_json(text)
     if not isinstance(data, dict):
         raise FitError("the AI provider did not answer with a JSON object")
     fit = str(data.get("fit") or "").strip().lower()
@@ -588,9 +628,10 @@ def run_fit_notes(settings: Any, view: Any, output_dir: Path, today: date,
         resumes = load_resume_set(settings.ai_resume, settings.resume_folder, ai)
         provider = provider or make_provider(ai)
     except (ResumeError, FitError) as exc:
-        return {"status": "error", "message": str(exc)}
+        return {"status": "error", "message": str(exc), "postings": len(picked)}
     except Exception as exc:  # noqa: BLE001
-        return {"status": "error", "message": f"fit notes could not start ({type(exc).__name__})"}
+        return {"status": "error", "message": f"fit notes could not start ({type(exc).__name__})",
+                "postings": len(picked)}
 
     label = provider_label(provider, ai)
     cache = load_cache(settings.reports_dir / FIT_CACHE_NAME, today)
@@ -647,8 +688,10 @@ def run_fit_notes(settings: Any, view: Any, output_dir: Path, today: date,
     title = settings.config["report"]["title"]
     (output_dir / FIT_NOTES_NAME).write_text(render_markdown(notes, failures, title, today), encoding="utf-8")
     status = "ok" if not failures else ("partial" if notes else "error")
+    # "postings" counts every posting picked for a note: a fatal error stops asking, so
+    # notes + failed can be fewer.
     outcome: dict[str, Any] = {"status": status, "notes": len(notes), "from_cache": from_cache,
-                               "failed": len(failures), "file": FIT_NOTES_NAME}
+                               "failed": len(failures), "postings": len(picked), "file": FIT_NOTES_NAME}
     if retried:
         # Postings whose first answer couldn't be read; each answer is in a raw file.
         outcome["retried"] = retried

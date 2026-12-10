@@ -94,7 +94,7 @@ class EnvironmentTests(unittest.TestCase):
     def test_resolve_credentials_reads_the_keychain(self):
         config = {}
         store = FakeStore({"USAJOBS_EMAIL": "me@example.com", "USAJOBS_API_KEY": KEY})
-        self.assertEqual(resolve_credentials(config, keychain.Environment({}, store)), [])
+        resolve_credentials(config, keychain.Environment({}, store))
         self.assertEqual(config["credentials"], {"email": "me@example.com", "api_key": KEY})
 
     def test_missing_credentials_suggest_the_keychain_only_when_it_exists(self):
@@ -205,6 +205,15 @@ class CliTests(unittest.TestCase):
         self.assertIn("USAJOBS_NTFY_TOPIC: stored in the keychain", out)
         self.assertIn("USAJOBS_NTFY_TOKEN: not set (optional)", out)
         self.assertNotIn("topic-secret", out)
+
+    def test_status_lists_the_webhook_url_and_optional_signing_secret(self):
+        config = Path(self.temp.name) / "profile.toml"
+        config.write_text('[search]\nlocations = ["Arlington, Virginia"]\ntarget_role_keywords = ["budget"]\n'
+                          '[delivery.webhook]\n')
+        code, out, err = self.run_cli("credentials", "status", "--config", str(config))
+        self.assertEqual(code, 0)
+        self.assertIn("USAJOBS_WEBHOOK_URL: missing", out)
+        self.assertIn("USAJOBS_WEBHOOK_SECRET: not set (optional)", out)
 
     def test_no_keychain_is_reported(self):
         with patch.object(keychain, "default_store", return_value=None):

@@ -10,7 +10,7 @@ For the maintainer. `.github/workflows/release.yml` builds the package, runs the
 
 ## Each release
 
-1. Bump `__version__` in `src/usajobs_monitor/__init__.py` (the only place the version lives) and update the roadmap in the README, in a pull request.
+1. Bump `__version__` in `src/usajobs_monitor/__init__.py` (the only place the version lives) and add the release to the README's release history, in a pull request.
 2. Optional trial run: *Actions → release → Run workflow* on that branch uploads to TestPyPI after you approve it. Then check it in a clean environment:
 
    ```bash

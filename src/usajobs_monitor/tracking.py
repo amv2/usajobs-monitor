@@ -8,12 +8,13 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from .config import CLOSING_SOON_DAYS
 from .jobs import (GS_SCALE_PAY_PLANS, close_date, grade_numbers, job_id, job_pay_plans, job_url, plain_text,
                    salary_upper)
 from .reasons import Code, code_of, is_hard_no
+from .reposts import EARLIER_POSTINGS, Link, earlier_postings, links_text, posting_facts, same_job_links
 from .review import VERIFY_ELIGIBILITY_FLAG, ReviewResult, needs_eligibility_check
 
 HISTORY_NAME = "usajobs_job_history.json"
@@ -92,6 +93,16 @@ def is_watch_candidate(result: ReviewResult, config: dict[str, Any]) -> bool:
     return bool(numbers) and any(min(numbers) <= grade <= max(numbers) for grade in grades)
 
 
+def hidden_as_repost(number: str, links: list[Link], decisions: dict[str, dict[str, str]]) -> bool:
+    """With ``filters.hide_reposts_of_not_interested``: whether a twin or re-post of a posting you
+    marked not interested is hidden like it. Not when you made a decision on this posting itself,
+    or are following another posting of the same job (applied, interview, offer or watching)."""
+    if number in decisions:
+        return False
+    statuses = {decisions[link.control_number]["status"] for link in links if link.control_number in decisions}
+    return "not_interested" in statuses and not statuses & (ACTIVE_STATUSES | {"watching"})
+
+
 def iso_date(value: Any) -> str:
     """A ``YYYY-MM-DD`` date from a hand-edited cell, or "" when it isn't one."""
     text = str(value or "").strip().partition("T")[0]
@@ -166,55 +177,130 @@ def normalize_status(value: str) -> str:
     return DECISION_ALIASES[key]
 
 
-def save_decision(path: Path, number: str, status: str, note: str = "", title: str = "",
-                  today: date | None = None, agency: str = "", applied_on: date | None = None) -> dict[str, str] | None:
-    """Add, replace or (with status "clear") remove one decision row, keeping the
-    file's other rows and columns. Returns the row it replaced.
+CONTROL_NUMBER_HELP = "the control number is the number in the job's USAJOBS link, e.g. 812345600"
+BACKUP_SUFFIX = ".bak"
 
-    ``decided_on`` is the day of the latest change. ``applied_on`` is set the day a job
-    is marked applied and carried over through later changes (interview, rejected, ...).
-    Pass ``applied_on`` for an application made before you started tracking it. With no
-    new note, the previous note is kept."""
-    number = number.strip()
-    if not number.isdigit():
-        raise ValueError("the control number is the number in the job's USAJOBS link, e.g. 812345600")
-    status = normalize_status(status)
-    rows: list[dict[str, str]] = []
+
+def backup_path(path: Path) -> Path:
+    """``job_decisions.csv.bak``: the decisions file as it was before ``decide`` last changed it."""
+    return path.with_name(path.name + BACKUP_SUFFIX)
+
+
+def _read_decision_rows(path: Path) -> tuple[list[str], list[dict[str, str]]]:
+    """The file's columns (with any of ours it lacks added) and its rows, as written."""
     columns = list(DECISION_COLUMNS)
-    if path.is_file():
-        with path.open(newline="", encoding="utf-8-sig") as f:
-            reader = csv.DictReader(f)
-            columns = list(reader.fieldnames or columns)
-            rows = [dict(row) for row in reader]
-        for required in DECISION_COLUMNS:
-            if required not in columns:
-                columns.append(required)
-    previous = None
-    kept = []
-    for row in rows:
-        if str(row.get("control_number") or "").strip() == number:
-            previous = row
-        else:
-            kept.append(row)
-    if status != "clear":
-        today = today or date.today()
-        applied = applied_on.isoformat() if applied_on else _applied_on(previous or {})
-        if not applied and status == "applied":
-            applied = today.isoformat()
-        row = {"control_number": number, "status": status,
-               "note": note.strip() or str((previous or {}).get("note") or ""),
-               "title": plain_text(title or (previous or {}).get("title")),
-               "agency": plain_text(agency or (previous or {}).get("agency")),
-               "applied_on": applied, "decided_on": today.isoformat()}
-        kept.append({key: value for key, value in row.items() if key in columns})
+    if not path.is_file():
+        return columns, []
+    with path.open(newline="", encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f)
+        columns = list(reader.fieldnames or columns)
+        rows = [dict(row) for row in reader]
+    for required in DECISION_COLUMNS:
+        if required not in columns:
+            columns.append(required)
+    return columns, rows
+
+
+def _write_decision_rows(path: Path, columns: list[str], rows: list[dict[str, str]]) -> None:
+    """Replace the file in one step, keeping the version it replaces as ``backup_path(path)``."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tmp")
     with tmp.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=columns, extrasaction="ignore", restval="")
         writer.writeheader()
-        writer.writerows(kept)
+        writer.writerows(rows)
+    if path.is_file():
+        backup = backup_path(path)
+        copy = backup.with_name(f".{backup.name}.tmp")
+        copy.write_bytes(path.read_bytes())
+        copy.replace(backup)
     tmp.replace(path)
+
+
+def save_decisions(path: Path, numbers: Sequence[str], status: str, note: str = "",
+                   jobs: Mapping[str, Mapping[str, Any]] | None = None, today: date | None = None,
+                   applied_on: date | None = None) -> dict[str, dict[str, str] | None]:
+    """Add, replace or (with status "clear") remove the decision row for each control
+    number, keeping the file's other rows and columns. The file is read once and written
+    once, and the version it replaces is kept as ``<file>.bak``; clearing numbers that have
+    no decision writes nothing. Returns each number's replaced row, or None.
+
+    ``jobs`` gives each number's ``title`` and ``agency`` where known. ``decided_on`` is the
+    day of the latest change. ``applied_on`` is set the day a job is marked applied and
+    carried over through later changes (interview, rejected, ...). Pass ``applied_on`` for
+    an application made before you started tracking it. With no new note, the previous
+    note is kept."""
+    numbers = list(dict.fromkeys(str(number).strip() for number in numbers))
+    if not all(number.isdigit() for number in numbers):
+        raise ValueError(CONTROL_NUMBER_HELP)
+    status = normalize_status(status)
+    columns, rows = _read_decision_rows(path)
+    previous: dict[str, dict[str, str] | None] = dict.fromkeys(numbers)
+    kept = []
+    for row in rows:
+        number = str(row.get("control_number") or "").strip()
+        if number in previous:
+            previous[number] = row
+        else:
+            kept.append(row)
+    if not numbers or (status == "clear" and not any(previous.values())):
+        return previous
+    if status != "clear":
+        today = today or date.today()
+        for number in numbers:
+            old = previous[number] or {}
+            job = (jobs or {}).get(number) or {}
+            applied = applied_on.isoformat() if applied_on else _applied_on(old)
+            if not applied and status == "applied":
+                applied = today.isoformat()
+            row = {"control_number": number, "status": status,
+                   "note": note.strip() or str(old.get("note") or ""),
+                   "title": plain_text(job.get("title") or old.get("title")),
+                   "agency": plain_text(job.get("agency") or old.get("agency")),
+                   "applied_on": applied, "decided_on": today.isoformat()}
+            kept.append({key: value for key, value in row.items() if key in columns})
+    _write_decision_rows(path, columns, kept)
     return previous
+
+
+def save_decision(path: Path, number: str, status: str, note: str = "", title: str = "",
+                  today: date | None = None, agency: str = "", applied_on: date | None = None) -> dict[str, str] | None:
+    """Add, replace or (with status "clear") remove one decision row; see ``save_decisions``.
+    Returns the row it replaced."""
+    number = number.strip()
+    return save_decisions(path, [number], status, note, {number: {"title": title, "agency": agency}},
+                          today=today, applied_on=applied_on)[number]
+
+
+LIST_NAMES = {"match": "match", "watch": "watch list", "near_miss": "near miss", "closing_soon": "closing soon"}
+
+
+def listed_postings(summary: Mapping[str, Any]) -> list[dict[str, str]]:
+    """Every posting a run listed, from its ``usajobs_last_run.json``: matches, the watch
+    list and near misses in report order, then any closing-soon posting not already named.
+    Each is ``{"control_number", "title", "agency", "list"}``. Runs that predate
+    ``near_miss_control_numbers`` name only their top five near misses."""
+    found: dict[str, dict[str, str]] = {}
+
+    def add(entry: Any, name: str) -> None:
+        details = entry if isinstance(entry, Mapping) else {"control_number": entry}
+        number = str(details.get("control_number") or "").strip()
+        if number and number not in found:
+            found[number] = {"control_number": number, "title": plain_text(details.get("title")).strip(),
+                             "agency": plain_text(details.get("agency")).strip(),
+                             "list": name if name in LIST_NAMES else "closing_soon"}
+
+    def items(key: str) -> list[Any]:
+        value = summary.get(key)
+        return value if isinstance(value, list) else []
+
+    for key, name in (("matches", "match"), ("watch_list", "watch"), ("top_near_misses", "near_miss"),
+                      ("near_miss_control_numbers", "near_miss")):
+        for entry in items(key):
+            add(entry, name)
+    for entry in items("closing_soon_jobs"):
+        add(entry, str(entry.get("list") or "") if isinstance(entry, Mapping) else "")
+    return list(found.values())
 
 
 UNREADABLE_SUFFIX = ".unreadable"
@@ -256,6 +342,18 @@ def incomplete_text(failed: list[str]) -> str:
             "reported as dropped. The next run searches them again.")
 
 
+def decision_text(decision: Mapping[str, str] | None) -> str:
+    """Your decision with its note and application date, "applied (GS-14; applied 2026-09-01)", or ""."""
+    if not decision:
+        return ""
+    label = status_label(decision["status"])
+    details = [decision["note"]] if decision.get("note") else []
+    # Kept after an application ends (rejected, withdrawn, cancelled), so the history stays complete.
+    if decision.get("applied_on"):
+        details.append(f"applied {decision['applied_on']}")
+    return f"{label} ({'; '.join(details)})" if details else label
+
+
 @dataclass
 class RunView:
     matches: list[ReviewResult]
@@ -283,15 +381,23 @@ class RunView:
     # Days until each CLOSING SOON posting closes (0 = closes today).
     closing_days: dict[str, int] = field(default_factory=dict)
     closing_soon_days: int = CLOSING_SOON_DAYS
+    # CLOSING SOON postings from earlier runs that are older than the search window, so not in
+    # this run's results (see ``closing_beyond_window``), soonest first.
+    closing_from_history: list[dict[str, Any]] = field(default_factory=list)
     # Searches that failed after their retries; non-empty means an incomplete run.
     failed_searches: list[str] = field(default_factory=list)
     # Your applications (see ``applications``), empty when report.applications is off.
     applications: list[dict[str, Any]] = field(default_factory=list)
+    # Twins and re-posts of each posting, by control number (see reposts.py).
+    same_job: dict[str, list[Link]] = field(default_factory=dict)
+    # Postings hidden as twins or re-posts of ones you marked not interested
+    # (filters.hide_reposts_of_not_interested), counted apart from ``hidden``.
+    hidden_reposts: list[ReviewResult] = field(default_factory=list)
 
     def list_of(self, result: ReviewResult) -> str:
         """The list a posting landed on: "hidden", "match", "watch" or "near_miss", else "excluded"."""
-        for name, items in (("hidden", self.hidden), ("match", self.matches), ("watch", self.watch),
-                            ("near_miss", self.near)):
+        for name, items in (("hidden", [*self.hidden, *self.hidden_reposts]), ("match", self.matches),
+                            ("watch", self.watch), ("near_miss", self.near)):
             if any(r is result for r in items):
                 return name
         return "excluded"
@@ -311,6 +417,13 @@ class RunView:
     def fit_gap_text(self, result: ReviewResult) -> str:
         return self.fit_gaps.get(job_id(result.job), "")
 
+    def same_job_text(self, result: ReviewResult) -> str:
+        """'also posted as #812345602' or 're-posted (earlier #812345600, you marked it not
+        interested)': other postings of the same job, or "" when there are none."""
+        links = self.same_job.get(job_id(result.job), [])
+        return links_text(links, {link.control_number: status_label(self.decisions[link.control_number]["status"])
+                                  for link in links if link.control_number in self.decisions})
+
     def rank_by_fit(self) -> None:
         """Sort each list by AI fit level, keeping the current order within a level.
         Nothing is removed: low fits move to the bottom of their list."""
@@ -321,25 +434,22 @@ class RunView:
         self.watch = sorted(self.watch, key=key)
         self.near = sorted(self.near, key=key)
 
-    def flag_text(self, result: ReviewResult) -> str:
-        return ", ".join(self.flags.get(job_id(result.job), []))
+    def flag_text(self, result: ReviewResult, *, same_job: bool = False) -> str:
+        """"NEW, CLOSING SOON", followed with ``same_job`` by other postings of the same job:
+        "NEW; also posted as #812345602"."""
+        text = ", ".join(self.flags.get(job_id(result.job), []))
+        linked = self.same_job_text(result) if same_job else ""
+        return "; ".join(part for part in (text, linked) if part)
 
     def your_status(self, result: ReviewResult) -> str:
-        decision = self.decisions.get(job_id(result.job))
-        if not decision:
-            return ""
-        label = status_label(decision["status"])
-        details = [decision["note"]] if decision["note"] else []
-        # Kept after an application ends (rejected, withdrawn, cancelled), so the history stays complete.
-        if decision.get("applied_on"):
-            details.append(f"applied {decision['applied_on']}")
-        return f"{label} ({'; '.join(details)})" if details else label
+        return decision_text(self.decisions.get(job_id(result.job)))
 
     def new_count(self, items: list[ReviewResult]) -> int:
         return sum("NEW" in self.flags.get(job_id(r.job), []) for r in items)
 
     def closing_soon(self) -> list[tuple[ReviewResult, str]]:
-        """Listed postings flagged CLOSING SOON with the list each is on, soonest first."""
+        """Listed postings flagged CLOSING SOON with the list each is on, soonest first.
+        Postings older than the search window are in ``closing_from_history``."""
         seen: set[str] = set()
         found = []
         for name, items in (("match", self.matches), ("watch", self.watch), ("near_miss", self.near)):
@@ -351,25 +461,101 @@ class RunView:
         return sorted(found, key=lambda pair: self.closing_days[job_id(pair[0].job)])
 
     def closing_soon_count(self) -> int:
-        return len(self.closing_soon())
+        return len(self.closing_soon()) + len(self.closing_from_history)
 
     def active_applications(self) -> list[dict[str, Any]]:
         """Applications in progress, longest wait first."""
         return [app for app in self.applications if app["active"]]
 
 
+# Lists whose postings are reported dropped when they leave the results.
+REPORTED_LISTS = ("match", "watch", "near_miss")
+# Lists that keep their CLOSING SOON alert once a posting is older than the search window,
+# along with postings you marked watching.
+CLOSING_HISTORY_LISTS = ("match", "watch")
+
+
+def _day(value: Any) -> date | None:
+    """The date an ISO date or USAJOBS timestamp ("2026-11-30T23:59:59.9970") starts with, or None."""
+    try:
+        return date.fromisoformat(str(value or "").partition("T")[0])
+    except ValueError:
+        return None
+
+
+def open_beyond_window(entry: Mapping[str, Any], today: date, posted_days: int | None) -> bool:
+    """Whether a posting from history that is missing from this run's results is still open and
+    left them only because it is older than the search window (``search.date_posted_days``).
+
+    Its recorded close date must not have passed. One that left while still inside the window
+    was taken down or no longer fits the searches, so it is reported dropped as before. History
+    written before posting dates were recorded has none; there a future close date is enough."""
+    closes = _day(entry.get("close_date"))
+    if closes is None or closes < today:
+        return False
+    posted = _day(entry.get("posted_date"))
+    if posted is None or posted_days is None:
+        return True
+    # A day early, since the search's cut-off time of day and time zone aren't documented.
+    return (today - posted).days >= posted_days - 1
+
+
+def closing_beyond_window(previous: Mapping[str, Any], numbers: set[str], decisions: dict[str, dict[str, str]],
+                          today: date, window: int) -> list[dict[str, Any]]:
+    """CLOSING SOON entries, soonest first, for postings in ``numbers`` (still open, but older than
+    the search window) that close within ``window`` days: matches, watch-list postings, and any
+    you marked watching. As for listed postings, an application in progress needs no reminder,
+    and postings you hid stay hidden. Each entry holds what history recorded about the posting."""
+    found = []
+    for number in numbers:
+        entry = previous[number]
+        decision = decisions.get(number)
+        status = decision["status"] if decision else ""
+        closes = _day(entry.get("close_date"))
+        if (closes is None or (closes - today).days > window or status in ACTIVE_STATUSES | HIDDEN_STATUSES
+                or (entry.get("list") not in CLOSING_HISTORY_LISTS and status != "watching")):
+            continue
+        found.append({
+            "control_number": number,
+            "title": str(entry.get("title") or ""),
+            "agency": str(entry.get("agency") or ""),
+            "url": str(entry.get("url") or ""),
+            "close_date": str(entry.get("close_date") or ""),
+            "list": str(entry.get("list") or ""),
+            "days_left": (closes - today).days,
+            "flags": ["CLOSING SOON", *([status.upper()] if status else [])],
+            "your_status": decision_text(decision),
+            # The AI fit level from the last run that listed it, so delivery.hide_fit_levels applies.
+            "ai_level": FIT_LABELS.get(str(entry.get("fit_level") or ""), ""),
+            "older_than_search_window": True,
+        })
+    return sorted(found, key=lambda e: (e["days_left"], e["control_number"]))
+
+
 def build_view(results: list[ReviewResult], config: dict[str, Any], history: dict[str, Any] | None,
                decisions: dict[str, dict[str, str]], today: date, run_marker: str,
-               failed_searches: list[str] | None = None) -> RunView:
+               failed_searches: list[str] | None = None,
+               statuses: Mapping[str, Mapping[str, str]] | None = None) -> RunView:
     """Sort a run's results into lists and compare them with the last run's history.
 
     ``failed_searches`` marks an incomplete run: postings those searches would have
     found are missing, so nothing is reported dropped, and the last run's postings
     carry its marker forward so the next full run can still report them dropped.
+    ``statuses`` is each application's announcement status on USAJOBS (see ``applications``).
+
+    A posting older than ``search.date_posted_days`` leaves the results while it is
+    still open. It is not reported dropped until its recorded close date passes, and
+    a match, watch-list posting or one you marked watching still gets CLOSING SOON.
     """
     partial = bool(failed_searches)
     hidden_ids = {number for number, d in decisions.items() if d["status"] in HIDDEN_STATUSES}
+    # Twins and re-posts: the same job under other control numbers, in this run or its history.
+    same_job = same_job_links([r.job for r in results], history, today)
+    repost_ids = ({number for number, links in same_job.items() if hidden_as_repost(number, links, decisions)}
+                  if config["filters"].get("hide_reposts_of_not_interested") else set())
     hidden = [r for r in results if job_id(r.job) in hidden_ids]
+    hidden_reposts = [r for r in results if job_id(r.job) in repost_ids]
+    hidden_ids |= repost_ids
     visible = [r for r in results if job_id(r.job) not in hidden_ids]
     matches = sorted((r for r in visible if r.kept), key=lambda r: r.score, reverse=True)
     watch = sorted((r for r in visible if is_watch_candidate(r, config)), key=lambda r: -r.score)
@@ -410,15 +596,16 @@ def build_view(results: list[ReviewResult], config: dict[str, Any], history: dic
 
     current_ids = {job_id(r.job) for r in results}
     previous_marker = (history or {}).get("run_marker")
+    # Missing from this run only because they are older than the search window: still open.
+    posted_days = (config.get("search") or {}).get("date_posted_days")
+    still_open = {number for number, entry in previous.items()
+                  if number not in current_ids and open_beyond_window(entry, today, posted_days)}
     dropped = []
     for number, entry in previous.items():
-        if (not partial and number not in current_ids and entry.get("list") in ("match", "watch", "near_miss")
+        if (not partial and number not in current_ids and number not in still_open
+                and entry.get("list") in REPORTED_LISTS
                 and entry.get("last_seen_run") == previous_marker and number not in hidden_ids):
-            closes = None
-            try:
-                closes = date.fromisoformat(str(entry.get("close_date") or "").partition("T")[0])
-            except ValueError:
-                pass
+            closes = _day(entry.get("close_date"))
             dropped.append({**{k: entry.get(k, "") for k in ("title", "agency", "list", "close_date", "url")},
                             "control_number": number,
                             "reason": "closed" if closes is not None and closes < today else "no longer listed"})
@@ -427,12 +614,15 @@ def build_view(results: list[ReviewResult], config: dict[str, Any], history: dic
     for number, entry in previous.items():
         if number in current_ids:
             continue
-        try:
-            last_seen = date.fromisoformat(str(entry.get("last_seen", "")))
-        except ValueError:
+        last_seen = _day(entry.get("last_seen"))
+        if last_seen is None:
             continue
-        if (today - last_seen).days <= HISTORY_KEEP_DAYS:
-            if partial and entry.get("last_seen_run") == previous_marker:
+        # Carry the marker forward so a later full run can still report the posting dropped:
+        # after an incomplete run, or while it is open but older than the search window,
+        # which keeps it in history until its close date passes.
+        tracked = entry.get("last_seen_run") == previous_marker and (partial or number in still_open)
+        if (today - last_seen).days <= HISTORY_KEEP_DAYS or (tracked and number in still_open):
+            if tracked:
                 entry = {**entry, "last_seen_run": run_marker}
             jobs[number] = entry
     for r in results:
@@ -446,12 +636,19 @@ def build_view(results: list[ReviewResult], config: dict[str, Any], history: dic
             "agency": str(r.job.get("OrganizationName", "")),
             "close_date": str(r.job.get("ApplicationCloseDate", "")),
             "url": job_url(r.job),
+            # Announcement number, organization, series, grade, locations and posted_date. The posting
+            # date also tells a posting that aged out of the search window from one taken down early.
+            **posting_facts(r.job),
         }
     new_history = {"version": 1, "run_marker": run_marker, "updated": today.isoformat(), "jobs": jobs}
+    new_history[EARLIER_POSTINGS] = earlier_postings(history, jobs, decisions, today)
     in_run = {number: jobs[number]["list"] for number in current_ids}
-    apps = applications(decisions, today, jobs, in_run) if config["report"]["applications"] else []
+    apps = (applications(decisions, today, jobs, in_run, statuses=statuses)
+            if config["report"]["applications"] else [])
     return RunView(matches, watch, near, hidden, dropped, flags, decisions, baseline, new_history,
+                   same_job=same_job, hidden_reposts=hidden_reposts,
                    closing_days=closing_days, closing_soon_days=window,
+                   closing_from_history=closing_beyond_window(previous, still_open, decisions, today, window),
                    failed_searches=list(failed_searches or []), applications=apps)
 
 
@@ -474,16 +671,20 @@ def _days_since(value: str, today: date) -> int | None:
 
 
 def applications(decisions: dict[str, dict[str, str]], today: date, jobs: Mapping[str, Any] | None = None,
-                 in_run: Mapping[str, str] | None = None, stale_days: int = STALE_DAYS) -> list[dict[str, Any]]:
+                 in_run: Mapping[str, str] | None = None, stale_days: int = STALE_DAYS,
+                 statuses: Mapping[str, Mapping[str, str]] | None = None) -> list[dict[str, Any]]:
     """Every decision that is an application: those in progress first, longest wait first
     (unknown application dates last), then ended ones, latest change first.
 
-    Your decisions file is the only source: USAJOBS doesn't share application status, and a
+    Your decisions file is the only record of your application: USAJOBS doesn't share it, and a
     posting leaves the search results when it closes. ``jobs`` (run history) fills in a title
     or agency the file doesn't have, and ``in_run`` names the list each posting is on in this
-    run. ``stale`` marks an application in progress with no update in ``stale_days``."""
+    run. ``stale`` marks an application in progress with no update in ``stale_days``.
+    ``statuses`` (from ``api.fetch_opening_status``) is the announcement's own status on
+    USAJOBS, such as "Applications under review" or "Job canceled", by control number."""
     jobs = jobs or {}
     in_run = in_run or {}
+    statuses = statuses or {}
     found = []
     for number, decision in decisions.items():
         status = decision["status"]
@@ -507,6 +708,7 @@ def applications(decisions: dict[str, dict[str, str]], today: date, jobs: Mappin
             "note": decision.get("note") or "",
             "list": in_run.get(number, ""),
             "url": f"https://www.usajobs.gov/job/{number}",
+            "usajobs_status": dict(statuses.get(number) or {}),
         })
     active = sorted((a for a in found if a["active"]), key=lambda a: (a["applied_on"] or "9999", a["control_number"]))
     ended = sorted((a for a in found if not a["active"]), key=lambda a: (a["last_update"], a["control_number"]),
@@ -530,6 +732,27 @@ def _ago(days: int) -> str:
     return "today" if days == 0 else "1 day ago" if days == 1 else f"{days} days ago"
 
 
+def usajobs_status_text(app: Mapping[str, Any]) -> str:
+    """"USAJOBS: applications under review" from the announcement's status, or "" without one.
+    When USAJOBS says the job was canceled and the application is still in progress, this says
+    how to record it; your decision is never changed for you."""
+    found = app.get("usajobs_status")
+    status = " ".join(str(found.get("status") or "").split()) if isinstance(found, Mapping) else ""
+    if not status:
+        return ""
+    text = f"USAJOBS: {status[:1].lower()}{status[1:]}"
+    if usajobs_canceled(app) and str(app.get("control_number") or "").isdigit():
+        text += f" (to record that: usajobs-monitor decide {app['control_number']} cancelled)"
+    return text
+
+
+def usajobs_canceled(app: Mapping[str, Any]) -> bool:
+    """USAJOBS says the announcement was canceled, and you haven't recorded that yet."""
+    found = app.get("usajobs_status")
+    status = str(found.get("status") or "").lower() if isinstance(found, Mapping) else ""
+    return "cancel" in status and app.get("status") in ACTIVE_STATUSES
+
+
 def application_text(app: Mapping[str, Any]) -> tuple[list[str], list[str]]:
     """``(flags, facts)`` for one application in the digest and reports, for example
     ``(["APPLIED", "NO UPDATE IN 34 DAYS"], ["Agency", "applied Oct 20 (34 days ago)", "still listed as a match"])``.
@@ -539,6 +762,8 @@ def application_text(app: Mapping[str, Any]) -> tuple[list[str], list[str]]:
     flags = [str(app.get("status") or "").upper()]
     if app.get("stale") and updated is not None:
         flags.append(f"NO UPDATE IN {updated} DAYS")
+    if usajobs_canceled(app):
+        flags.append("JOB CANCELED")
     facts = [app["agency"]] if app.get("agency") else []
     if app.get("applied_on"):
         when = _short_date(app["applied_on"], days)
@@ -549,13 +774,17 @@ def application_text(app: Mapping[str, Any]) -> tuple[list[str], list[str]]:
         facts.append(f"last update {_short_date(app['last_update'], updated)} ({_ago(updated)})")
     if app.get("list") in STILL_LISTED:
         facts.append(STILL_LISTED[app["list"]])
+    if usajobs_status_text(app):
+        facts.append(usajobs_status_text(app))
     return [flag for flag in flags if flag], facts
 
 
-def decision_lines(decisions: dict[str, dict[str, str]], today: date, stale_days: int = STALE_DAYS) -> list[str]:
+def decision_lines(decisions: dict[str, dict[str, str]], today: date, stale_days: int = STALE_DAYS,
+                   statuses: Mapping[str, Mapping[str, str]] | None = None) -> list[str]:
     """``decide`` with no arguments: counts by status, then active applications with
     days since applying and since the last update (marked when there's been none in
-    ``stale_days``), then everything else."""
+    ``stale_days``) and, with ``statuses``, the announcement's status on USAJOBS, then
+    everything else."""
     if not decisions:
         return []
     counts = {status: 0 for status in STATUS_ORDER}
@@ -568,7 +797,8 @@ def decision_lines(decisions: dict[str, dict[str, str]], today: date, stale_days
         return f"{number:<12} {decision['status']:<15}" + (what or "(no title saved)")
 
     # Longest wait first; unknown application dates last.
-    active = [app for app in applications(decisions, today, stale_days=stale_days) if app["active"]]
+    active = [app for app in applications(decisions, today, stale_days=stale_days, statuses=statuses)
+              if app["active"]]
     if active:
         lines += ["", "Active applications:"]
     for app in active:
@@ -584,6 +814,8 @@ def decision_lines(decisions: dict[str, dict[str, str]], today: date, stale_days
             facts.append(f"last update {app['last_update']} ({updated} days ago)")
         if app["stale"]:
             facts.append(f"NO UPDATE IN {updated} DAYS")
+        if usajobs_status_text(app):
+            facts.append(usajobs_status_text(app))
         if decision["note"]:
             facts.append(decision["note"])
         lines += [label(number, decision), " " * 13 + "; ".join(facts)]

@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from usajobs_monitor import api, delivery, runner
 from usajobs_monitor.config import ConfigError, load_settings, validate_config
+from usajobs_monitor.jobs import annual_pay_range
 from usajobs_monitor.reports import CSV_NAME, EXCEL_NAME, HTML_NAME, WORD_NAME, report_files
 
 PROFILE = """
@@ -105,7 +106,7 @@ class OutputTests(unittest.TestCase):
                       message.get_body(preferencelist=("plain",)).get_content())
 
     def test_incomplete_run_is_delivered_and_says_so(self):
-        def search(config, failures=None):
+        def search(config, failures=None, extra=None):
             failures.append("'Budget Analyst' (Remote)")
             return JOBS, 1, []
         patch.object(api, "search_all_jobs", side_effect=search).start()
@@ -124,6 +125,27 @@ class OutputTests(unittest.TestCase):
         message = BytesParser(policy=policy.default).parsebytes(eml.read_bytes())
         self.assertTrue(message["Subject"].endswith("· incomplete"))
         self.assertIn("'Budget Analyst' (Remote)", message.get_body(preferencelist=("plain",)).get_content())
+
+    def test_webhook_preview_carries_location_and_annual_pay(self):
+        listed = dict(posting(555555555, "Budget Analyst", 150000), PositionLocationDisplay="Denver, Colorado")
+        hourly = dict(posting(666666666, "Budget Analyst", 1), PositionRemuneration=[
+            {"MinimumRange": "50.00", "MaximumRange": "75.00", "RateIntervalCode": "PH"}])
+        patch.object(api, "search_all_jobs", return_value=([listed, hourly], 1, [])).start()
+        settings = self.settings(["html"])
+        code, outcome = runner.run(settings, lambda run_dir: delivery.deliver(run_dir, settings, dry_run=True))
+        self.assertEqual(code, 0, outcome)
+        body = json.loads(next(Path(outcome["run_directory"]).rglob("webhook.json")).read_text())
+        self.assertEqual((body["schema"], body["profile"], body["status"]), ("usajobs-monitor/run/v1", "profile", "ok"))
+        found = {p["control_number"]: p for p in body["postings"]}
+        self.assertEqual({key: found["555555555"][key] for key in ("location", "pay_min", "pay_max", "grade",
+                                                                   "close_date", "category")},
+                         {"location": "Denver, Colorado", "pay_min": 90000, "pay_max": 150000, "grade": "GS-12 - 13",
+                          "close_date": "2099-01-31", "category": "match"})
+        # Hourly pay is annualized at 2,087 hours, as the salary rules compare it.
+        self.assertEqual((found["666666666"]["pay_min"], found["666666666"]["pay_max"]), (50 * 2087, 75 * 2087))
+        self.assertIsNone(found["666666666"]["location"])
+        self.assertEqual(annual_pay_range({"PositionRemuneration": [{"MinimumRange": "", "MaximumRange": "0"}]}),
+                         (None, None))
 
     def test_all_four_formats_validate_and_deliver(self):
         settings = self.settings(["docx", "xlsx", "html", "csv"])

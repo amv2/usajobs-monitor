@@ -28,7 +28,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ["3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,12 +55,14 @@ jobs:
         with:
           persist-credentials: false
 
+      # With the extras the README tells Docker users to build with.
       - name: Build the image
-        run: docker build -t usajobs-monitor:ci .
+        run: docker build --build-arg EXTRAS=ai,mcp -t usajobs-monitor:ci .
 
       - name: Smoke test
         run: |
           docker run --rm usajobs-monitor:ci --version
+          docker run --rm --entrypoint python usajobs-monitor:ci -c "import anthropic, mcp, pdfminer.high_level"
           docker run --rm usajobs-monitor:ci pay-table DCB
           docker run --rm usajobs-monitor:ci profiles
           # Bad schedule settings must fail fast with exit code 2.

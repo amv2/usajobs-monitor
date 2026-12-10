@@ -182,6 +182,9 @@ class OutputTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name)
         patch.object(api, "search_all_jobs", return_value=(JOBS, 1, [])).start()
+        # Offline: no USAJOBS status, and nothing found when a posting is looked up to save a copy.
+        patch.object(api, "fetch_opening_status", return_value={}).start()
+        patch.object(api, "fetch_job", return_value=None).start()
         self.addCleanup(patch.stopall)
         today = date.today()
         applied = (today - timedelta(days=40)).isoformat()

@@ -27,11 +27,14 @@ A **subscription** is the monthly plan you sign in to the app with. An **API key
 
 ## Before you start (options 2 to 7)
 
-1. Install the `ai` extra. It adds PDF resume reading, and the Claude API client:
+1. Install the extra your resume and provider need. A PDF resume needs the `pdf` extra, with any provider. The Claude API (`provider = "anthropic"`, option 6) needs the `anthropic` extra. `ai` installs both:
 
    ```bash
-   pip install -e ".[ai]"
+   pip install -e ".[pdf]"   # a PDF resume, with any provider but anthropic
+   pip install -e ".[ai]"    # the Claude API, plus PDF resumes
    ```
+
+   With a `.docx`, `.md` or `.txt` resume and any provider but `anthropic`, you need no extra: Word files are read with python-docx, which the core install includes.
 
 2. Add your resume and consent to your profile. Then pick a provider from the sections below:
 
@@ -271,7 +274,9 @@ command  = ["my-model-runner", "--json"]
 
 Allow the whole command line, exactly: `export USAJOBS_ALLOW_AI_PROVIDER='my-model-runner --json'`. Allowing `python3 my_model.py` doesn't let another profile run `python3 -c ...`. The answer must contain the JSON object the prompt asks for. Use `fit --preview` to see the prompt.
 
-**Python code.** Set `provider = "my_package.my_module:make_provider"`, where `make_provider(ai_config, env)` returns an object with `complete(system, prompt) -> str`. Allow it with the same path in `USAJOBS_ALLOW_AI_PROVIDER`. See [`fit.py`](../src/usajobs_monitor/fit.py).
+**Python code.** Run it as a program: `command = ["python3", "/path/to/my_provider.py"]`, where the script reads the prompt from standard input and prints the answer, and allow that command line as above.
+
+The older `provider = "my_package.my_module:make_provider"` form, where `make_provider(ai_config, env)` returns an object with `complete(system, prompt) -> str` and the same path is allowed in `USAJOBS_ALLOW_AI_PROVIDER`, still works but is deprecated: `check-config` and each run warn about it, and it will be removed in 0.6 ([DEPRECATIONS.md](DEPRECATIONS.md)). To move a factory over, the script reads standard input, passes it to your provider's `complete` as the prompt (the instructions come first in that text), and prints what it returns.
 
 ---
 
@@ -285,6 +290,8 @@ Allow the whole command line, exactly: `export USAJOBS_ALLOW_AI_PROVIDER='my-mod
 - Fit notes are written by a model. Fit levels are hints and can change between runs. Read the announcement before you rely on them. The AI judges minimum qualifications from your resume, not how the assessment questionnaire will place you.
 
 ## If something goes wrong
+
+When notes could not be written for some postings, delivered messages open with a line such as "Fit notes: 7 of 8 could not be written (...)" that quotes the first message below.
 
 | Message | Fix |
 |---|---|
