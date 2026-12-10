@@ -75,7 +75,8 @@ def location_names(job: dict[str, Any]) -> list[str]:
 def posting_facts(job: dict[str, Any]) -> dict[str, Any]:
     """What run history keeps about a posting so a twin or re-post of it can be recognized:
     its announcement number (``PositionID``), organization code, series, grade range,
-    locations and the day it was posted."""
+    locations and the day it was posted. ``posted_date`` is also what tracking's
+    ``open_beyond_window`` reads, so the history has one posting-date key."""
     return {
         "announcement": as_text(job.get("PositionID")).strip(),
         "organization_code": as_text(details(job).get("OrganizationCodes")).strip(),

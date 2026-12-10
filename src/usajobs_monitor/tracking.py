@@ -635,9 +635,9 @@ def build_view(results: list[ReviewResult], config: dict[str, Any], history: dic
             "title": str(r.job.get("PositionTitle", "")),
             "agency": str(r.job.get("OrganizationName", "")),
             "close_date": str(r.job.get("ApplicationCloseDate", "")),
-            # Tells a posting that aged out of the search window from one taken down early.
-            "posted_date": str(r.job.get("PublicationStartDate", "")),
             "url": job_url(r.job),
+            # Announcement number, organization, series, grade, locations and posted_date. The posting
+            # date also tells a posting that aged out of the search window from one taken down early.
             **posting_facts(r.job),
         }
     new_history = {"version": 1, "run_marker": run_marker, "updated": today.isoformat(), "jobs": jobs}

@@ -118,6 +118,10 @@ class TwinTests(unittest.TestCase):
         later = view(history=first.history, found=[r for r in results("this_run") if TWIN_B not in r.job["PositionURI"]],
                      today=date(2026, 11, 20), marker="run-3")
         self.assertEqual(later.same_job_text(by_number(later.matches)[TWIN_A]), "also posted as #812345602")
+        # The posting date both features read is one history key, so twin B is also not reported dropped
+        # (it is older than search.date_posted_days and still open) and stays in the history.
+        self.assertEqual(later.dropped, [])
+        self.assertEqual(later.history["jobs"][TWIN_B]["posted_date"], "2026-11-02T00:00:00.0000")
 
 
 class RepostTests(unittest.TestCase):
