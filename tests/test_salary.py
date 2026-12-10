@@ -5,7 +5,7 @@ import unittest
 from usajobs_monitor import review, tracking
 from datetime import date
 
-from usajobs_monitor.jobs import close_date, open_date, salary_display, salary_lower, salary_upper
+from usajobs_monitor.jobs import annual_pay_range, close_date, open_date, salary_display, salary_lower, salary_upper
 from usajobs_monitor.reasons import Code
 
 from support import validated
@@ -43,6 +43,14 @@ class SalaryUpperTests(unittest.TestCase):
         self.assertEqual(salary_upper(job(bands)), 120000)
         for bands in ([], [{"MinimumRange": "", "MaximumRange": "100000"}], [{"MinimumRange": "0"}]):
             self.assertIsNone(salary_lower({"PositionRemuneration": bands}), bands)
+
+    def test_annual_pay_range_is_the_rounded_lowest_and_highest(self):
+        # One implementation for the spreadsheets (#54) and the run summary and webhook (#66).
+        bands = [{"MinimumRange": "40.15", "MaximumRange": "50.00", "RateIntervalCode": "PH"},
+                 {"MinimumRange": "90,000", "MaximumRange": "120000", "RateIntervalCode": "PA"}]
+        self.assertEqual(annual_pay_range(job(bands)), (round(40.15 * 2087), 120000))
+        self.assertEqual(annual_pay_range(job([{"MinimumRange": "", "MaximumRange": "100000"}])), (None, 100000))
+        self.assertEqual(annual_pay_range({}), (None, None))
 
     def test_display_tolerates_text(self):
         self.assertEqual(salary_display(job([{"MinimumRange": "N/A", "MaximumRange": "100", "RateIntervalCode": "PA"}])),

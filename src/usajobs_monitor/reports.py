@@ -30,7 +30,6 @@ from .jobs import (
     posting_tags,
     promotion_potential_display,
     salary_display,
-    salary_lower,
     salary_upper,
 )
 from .config import current_salary, target_label
@@ -84,11 +83,6 @@ def resume_pdfs(folder: Path | None) -> list[Path]:
 
 def _money(value: Any) -> str:
     return f"${float(value or 0):,.0f}"
-
-
-def annual_pay(job: dict[str, Any]) -> list[int | None]:
-    """The lowest and highest posted pay, annualized, in whole dollars; None when not posted."""
-    return [None if amount is None else round(amount) for amount in (salary_lower(job), salary_upper(job))]
 
 
 def pay_raise(job: dict[str, Any], current_pay: float | None) -> tuple[int, float] | None:
@@ -455,7 +449,7 @@ def tracker_row(status: str, result: ReviewResult, view: RunView, reasons: str,
     row = excel_row(status, result, view, reasons)
     closes = EXCEL_HEADERS.index("Close Date")
     row[closes] = close_date(job) or row[closes]
-    extra: list[Any] = annual_pay(job)
+    extra: list[Any] = list(annual_pay_range(job))
     if current_pay:
         extra += pay_raise(job, current_pay) or (None, None)
     at = EXCEL_HEADERS.index("Salary") + 1
@@ -657,7 +651,7 @@ def _csv_cell(value: Any) -> Any:
 def csv_extra(job: dict[str, Any]) -> list[Any]:
     """The ``CSV_EXTRA_HEADERS`` values: annual pay in whole dollars, and dates as YYYY-MM-DD."""
     days = [open_date(job), close_date(job)]
-    return [*annual_pay(job), *(day.isoformat() if day else "" for day in days)]
+    return [*annual_pay_range(job), *(day.isoformat() if day else "" for day in days)]
 
 
 def write_csv(path: Path, results: list[ReviewResult], view: RunView) -> None:
