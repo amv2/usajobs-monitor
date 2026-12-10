@@ -288,11 +288,13 @@ to_addresses = ["me@example.invalid"]
 
 class OutputTests(unittest.TestCase):
     def assert_after_older_columns(self, header):
-        """The detail columns, in order, after every column the reports had before them."""
-        positions = [header.index(name) for name, _ in DETAIL_COLUMNS]
-        self.assertEqual(positions, sorted(positions))
-        self.assertGreater(positions[0], header.index("AI Gaps"))
-        self.assertEqual(EXCEL_HEADERS[-len(DETAIL_COLUMNS):], [name for name, _ in DETAIL_COLUMNS])
+        """The detail columns, in order, last: after every column the reports had before them,
+        the annual pay and date columns included."""
+        names = [name for name, _ in DETAIL_COLUMNS]
+        self.assertEqual(header[-len(names):], names)
+        self.assertGreater(header.index(names[0]), header.index("AI Gaps"))
+        self.assertGreater(header.index(names[0]), header.index("Max Annual Pay"))
+        self.assertTrue(set(EXCEL_HEADERS).isdisjoint(names))
 
     def test_details_reach_every_report_and_the_message(self):
         jobs = [job("111111111", **{**LIVE_DETAILS, "RemoteIndicator": True, "TotalOpenings": "3"}),

@@ -259,12 +259,14 @@ class ReportFileTests(unittest.TestCase):
         path = self.write({"current_salary": 100000})[reports.CSV_NAME]
         rows = list(csv.reader(path.read_text(encoding="utf-8-sig").splitlines()))
         width = len(reports.EXCEL_HEADERS)
+        # Then the posting details (#65), which come after these.
         self.assertEqual(rows[0], ["List", *reports.EXCEL_HEADERS[1:],
-                                   "Min Annual Pay", "Max Annual Pay", "Open Date", "Close Date (ISO)"])
+                                   "Min Annual Pay", "Max Annual Pay", "Open Date", "Close Date (ISO)",
+                                   *(name for name, _ in reports.DETAIL_COLUMNS)])
         row = next(r for r in rows if r[rows[0].index("Control Number")] == "111")
         self.assertEqual(row[rows[0].index("Close Date")], "2026-11-30T23:59:59.9970")
         self.assertEqual(row[rows[0].index("Title")], "'" + FORMULAS[0])
-        self.assertEqual(row[width:], ["90000", "120000", "2026-11-02", "2026-11-30"])
+        self.assertEqual(row[width:width + 4], ["90000", "120000", "2026-11-02", "2026-11-30"])
         unposted = next(r for r in rows if r[rows[0].index("Control Number")] == "222")
         self.assertEqual(unposted[width:width + 2], ["", ""])
 

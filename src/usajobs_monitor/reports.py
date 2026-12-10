@@ -389,7 +389,8 @@ def write_word(path: Path, results: list[ReviewResult], config: dict[str, Any], 
     doc.save(path)
 
 
-# Posting details (jobs.detail_cells) go after every older column, so those keep their places.
+# Posting details (jobs.detail_cells) go after every other column, the annual pay and date
+# columns included, so those keep their places: last on the Excel job sheets and in the CSV.
 DETAIL_COLUMNS = [("Telework", 11), ("Remote", 10), ("Security Clearance", 22), ("Travel", 18),
                   ("Relocation Paid", 12), ("Supervisory", 12), ("Openings", 10), ("Drug Test", 10),
                   ("Closing Type", 22)]
@@ -397,10 +398,9 @@ EXCEL_HEADERS = [
     "Status", "Score", "Title", "Agency", "Department", "Pay Plan", "Grade",
     "Promotion Potential / Full Performance Level", "Occupational Series", "Location", "Salary",
     "Close Date", "USAJOBS URL", "Exclusion Reasons", "Eligibility Basis", "Flags", "Your Status", "Control Number",
-    "AI Fit", "AI Gaps", *(name for name, _ in DETAIL_COLUMNS),
+    "AI Fit", "AI Gaps",
 ]
-EXCEL_WIDTHS = [12, 8, 38, 32, 26, 16, 14, 38, 28, 30, 24, 16, 48, 52, 70, 22, 24, 16, 14, 50,
-                *(width for _, width in DETAIL_COLUMNS)]
+EXCEL_WIDTHS = [12, 8, 38, 32, 26, 16, 14, 38, 28, 30, 24, 16, 48, 52, 70, 22, 24, 16, 14, 50]
 # Numbers and dates on the job sheets, so they sort and filter as numbers and dates.
 PAY_COLUMNS = [("Min Annual Pay", 14), ("Max Annual Pay", 14)]
 RAISE_COLUMNS = [("Raise at Max Pay", 14), ("Raise at Max Pay (%)", 12)]
@@ -421,17 +421,20 @@ def excel_row(status: str, result: ReviewResult, view: RunView, reasons: str) ->
         promotion_potential_display(job), occupational_series_display(job), location_display(job),
         salary_display(job), job.get("ApplicationCloseDate", ""), job_url(job), reasons,
         result.eligibility_basis, view.flag_text(result), view.your_status(result), job_id(job),
-        view.fit_text(result), view.fit_gap_text(result), *detail_cells(job),
+        view.fit_text(result), view.fit_gap_text(result),
     ]
 
 
 def tracker_columns(current_pay: float | None) -> tuple[list[str], list[int]]:
     """Headers and widths of the Excel job sheets: ``EXCEL_HEADERS`` with annual pay (and the
-    raise over your current pay, when set) after Salary, and the open date before the close date."""
+    raise over your current pay, when set) after Salary, the open date before the close date,
+    and the posting details (``DETAIL_COLUMNS``) at the end."""
     at = EXCEL_HEADERS.index("Salary") + 1
     extra = PAY_COLUMNS + (RAISE_COLUMNS if current_pay else []) + [("Open Date", 12)]
-    return ([*EXCEL_HEADERS[:at], *(name for name, _ in extra), *EXCEL_HEADERS[at:]],
-            [*EXCEL_WIDTHS[:at], *(width for _, width in extra), *EXCEL_WIDTHS[at:]])
+    return ([*EXCEL_HEADERS[:at], *(name for name, _ in extra), *EXCEL_HEADERS[at:],
+             *(name for name, _ in DETAIL_COLUMNS)],
+            [*EXCEL_WIDTHS[:at], *(width for _, width in extra), *EXCEL_WIDTHS[at:],
+             *(width for _, width in DETAIL_COLUMNS)])
 
 
 def tracker_row(status: str, result: ReviewResult, view: RunView, reasons: str,
@@ -446,7 +449,7 @@ def tracker_row(status: str, result: ReviewResult, view: RunView, reasons: str,
     if current_pay:
         extra += pay_raise(job, current_pay) or (None, None)
     at = EXCEL_HEADERS.index("Salary") + 1
-    return [*row[:at], *extra, open_date(job), *row[at:]]
+    return [*row[:at], *extra, open_date(job), *row[at:], *detail_cells(job)]
 
 
 def _keep_text(ws: Any) -> None:
@@ -648,10 +651,11 @@ def write_csv(path: Path, results: list[ReviewResult], view: RunView) -> None:
                   key=lambda pair: (order[pair[0]], -pair[1].score, str(pair[1].job.get("PositionTitle", ""))))
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\n")
-    writer.writerow(["List", *EXCEL_HEADERS[1:], *CSV_EXTRA_HEADERS])
+    # The original columns first, then annual pay and ISO dates, then the posting details.
+    writer.writerow(["List", *EXCEL_HEADERS[1:], *CSV_EXTRA_HEADERS, *(name for name, _ in DETAIL_COLUMNS)])
     for status, result in rows:
         reasons = near_miss_reason_text(result) if status == "Near Miss" else "; ".join(map(str, result.reasons))
-        values = [*excel_row(status, result, view, reasons), *csv_extra(result.job)]
+        values = [*excel_row(status, result, view, reasons), *csv_extra(result.job), *detail_cells(result.job)]
         writer.writerow([_csv_cell(v) for v in values])
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(out.getvalue(), encoding="utf-8-sig")

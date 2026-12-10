@@ -250,7 +250,9 @@ class FailureReasonTests(unittest.TestCase):
         # Delivered failure notices read only the manifest's fixed message.
         manifest = json.loads((run_dir / "manifest.json").read_text())
         self.assertEqual(manifest["failure_message"], runner.FAILURE_MESSAGE)
-        self.assertNotIn("401", json.dumps(manifest))
+        # Its run id, hash and time are random or a clock reading, so may hold the digits by chance.
+        fixed = {key: value for key, value in manifest.items() if key not in ("run_id", "summary_sha256", "finished_at")}
+        self.assertNotIn("401", json.dumps(fixed))
         for path in self.reports.rglob("*"):
             if path.is_file():
                 self.assertNotIn(SECRET, path.read_text(errors="replace"), path.name)
