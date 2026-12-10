@@ -451,3 +451,20 @@ def posting_tags(job: dict[str, Any]) -> list[str]:
     if found.closing_type.startswith(APPLICANT_CUT_OFF):
         tags.append(found.closing_type)
     return tags
+
+
+def annual_pay_range(job: dict[str, Any]) -> tuple[int | None, int | None]:
+    """The lowest and highest posted pay as annual amounts in whole dollars, each None
+    when the posting doesn't list it. Hourly and other rates are annualized as in
+    ``salary_upper``."""
+    minimums: list[float] = []
+    maximums: list[float] = []
+    for band in job.get("PositionRemuneration", []) or []:
+        if not isinstance(band, dict):
+            continue
+        rate = ANNUAL_MULTIPLIERS.get(str(band.get("RateIntervalCode") or "").strip().upper(), 1.0)
+        for key, found in (("MinimumRange", minimums), ("MaximumRange", maximums)):
+            amount = _amount(band.get(key))
+            if amount is not None:
+                found.append(amount * rate)
+    return (round(min(minimums)) if minimums else None, round(max(maximums)) if maximums else None)

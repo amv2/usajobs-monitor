@@ -18,7 +18,7 @@ Every key, its default and what it does is listed in the [config reference](CONF
 | `[eligibility]` | The hiring paths you qualify for: an applicant-type preset, or the details yourself (competitive or excepted service, competitive status, an interchange agreement, and extra USAJOBS hiring paths such as `vet` or `mspouse`). |
 | `[report]` | The title on your reports and which formats to write (HTML, CSV, Word, Excel, a calendar file). |
 | `[scoring]` | Optional ranking weights. Leave it out to use the defaults. |
-| `[delivery]` | Optional. Email, Discord, Slack or ntfy channels for the results (see step 6). |
+| `[delivery]` | Optional. Email, Discord, Slack, ntfy or webhook channels for the results (see step 6). |
 
 Here is the part of the sample most people change first:
 

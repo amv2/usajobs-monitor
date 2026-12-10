@@ -233,14 +233,14 @@ Each event's description has the posting's control number and USAJOBS link. Even
 
 ## `[delivery]`
 
-Optional. Each `[delivery.<channel>]` table you add turns that channel on; with none, `run` reports delivery as `disabled` and reports stay in `paths.reports_dir`. Secrets are read **only** from environment variables or, with the `keyring` extra, the OS keychain under the same names: putting `password`, `webhook_url`, `topic` or `token` in the file is an error that names the variable to set instead. `check-config` reports each channel as `ready` or says what's missing, without printing values.
+Optional. Each `[delivery.<channel>]` table you add turns that channel on; with none, `run` reports delivery as `disabled` and reports stay in `paths.reports_dir`. Secrets are read **only** from environment variables or, with the `keyring` extra, the OS keychain under the same names: putting `password`, `webhook_url`, `topic`, `token`, `url` or `secret` in the file is an error that names the variable to set instead. `check-config` reports each channel as `ready` or says what's missing, without printing values.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `notify_on_failure` | `true` | When a run fails, send each channel a fixed notice with no attachments. `false` sends nothing for a failed run. |
 | `max_attempts` | `3` | 1 to 5. Retries happen only when the server clearly did not take the message. |
 | `timeout_seconds` | `30` | 1 to 120, per connection. |
-| `max_items` | `5` | 1 to 25. Jobs listed per section (matches, watch list, new near misses). Chat messages also stop at the service's length limit and say how many more are in the reports. |
+| `max_items` | `5` | 1 to 25. Jobs listed per section (matches, watch list, new near misses). Chat messages also stop at the service's length limit and say how many more are in the reports. The webhook lists the same jobs. |
 | `near_misses` | `"new"` | `"new"` lists only near misses that are new since the last run. `"all"` lists the top near misses every run (best AI fit first when `ai.rank` is on), so the AI notes reach you without opening a report. |
 | `hide_fit_levels` | `[]` | AI fit levels to leave out of delivered messages: any of `"strong"`, `"possible"`, `"stretch"`, `"unlikely"`. Each list says how many it left out, for example "4 unlikely fits not shown (see the reports)", and the subject line and counts still include them. The reports and `usajobs_last_run.json` keep every posting. A posting you recorded a decision for (watching, applied, ...) is always listed, and so is one without a fit level. A closing-soon posting that is older than the search window keeps the fit level from the last run that listed it, so it is left out the same way. Needs `ai.fit_notes = true`. |
 
@@ -280,6 +280,130 @@ Discord messages can't ping anyone (`@everyone` in a job title stays plain text)
 | `priority` | `3` | 1 (min) to 5 (urgent). |
 
 Tapping the notification opens the first listed job.
+
+### `[delivery.webhook]`
+
+Posts the run's results as JSON to a URL you choose, so another tool can take it from there: an n8n workflow (a Webhook trigger node set to POST), a Zapier "Catch Hook", a Home Assistant automation with a webhook trigger (`trigger.json.headline` holds the one-line summary), or your own script.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | |
+| `url_env` | `"USAJOBS_WEBHOOK_URL"` | The variable holding the URL to POST to. Such URLs usually carry a token, so it's kept out of the file like the Discord and Slack URLs. It must be `https://`. Plain `http://` is accepted only for a server on this computer or your own network: `localhost`, a private address such as `192.168.1.20`, a name with no dot such as a Docker service (`http://n8n:5678/webhook/...`), or a name ending in `.local`, `.lan`, `.internal` or `.home.arpa`. Those requests skip `HTTPS_PROXY`. A user name or password in the URL is refused, and redirects are not followed. |
+| `secret_env` | `"USAJOBS_WEBHOOK_SECRET"` | Optional. When this variable holds a value, every request is signed with it (see below). Left unset, requests are not signed. |
+
+Each request is a `POST` with `Content-Type: application/json`. Any `2xx` answer counts as accepted. `429` and `5xx` answers and refused connections are retried with the same body, up to `delivery.max_attempts`; any other answer is a failure that isn't retried, and a timeout after sending is `unknown` and never resent, as with the other channels. A failed run sends the same document with `"status": "error"`, the fixed failure notice, and no counts or jobs (unless `notify_on_failure = false`).
+
+#### The JSON document
+
+```json
+{
+  "schema": "usajobs-monitor/run/v1",
+  "run_id": "20261002T210000Z-1a2b3c4d5e6f",
+  "profile": "budget-dc",
+  "status": "ok",
+  "preview": false,
+  "generated_at": "2026-10-02T17:00:05-04:00",
+  "finished_at": "2026-10-02T17:00:00-04:00",
+  "headline": "USAJOBS — 2026-10-02 — 2 matches · 1 new · 1 closing soon",
+  "message": null,
+  "incomplete": false,
+  "baseline": false,
+  "settings": {"max_items": 5, "near_misses": "new"},
+  "counts": {
+    "jobs_reviewed": 270, "searches": 105, "matches": 2, "target_agency_matches": 1,
+    "watch_list": 0, "near_misses": 3, "new_matches": 1, "new_watch_list": 0, "new_near_misses": 0,
+    "closing_soon": 1, "applications_in_progress": 1, "dropped": 0
+  },
+  "postings": [
+    {
+      "control_number": "812345678",
+      "title": "Budget Analyst",
+      "agency": "Department of Example",
+      "location": "Denver, Colorado",
+      "grade": "GS-13",
+      "pay_min": 104322,
+      "pay_max": 135617,
+      "close_date": "2026-10-04",
+      "url": "https://www.usajobs.gov/job/812345678",
+      "category": "match",
+      "new": true,
+      "closing_soon": true,
+      "ai_fit": {"level": "possible", "note": "Your budget formulation work matches the specialized experience.", "main_gap": null}
+    },
+    {
+      "control_number": "812349999",
+      "title": "Program Analyst",
+      "agency": "Example Administration",
+      "location": "Multiple Locations",
+      "grade": "GS-12 - 13",
+      "pay_min": 86962,
+      "pay_max": 135617,
+      "close_date": "2026-10-16",
+      "url": "https://www.usajobs.gov/job/812349999",
+      "category": "match",
+      "new": false,
+      "closing_soon": false,
+      "ai_fit": null
+    }
+  ],
+  "applications": [
+    {
+      "control_number": "812300000",
+      "title": "Management Analyst",
+      "agency": "Department of Example",
+      "status": "applied",
+      "applied_on": "2026-09-01",
+      "days_since_applied": 31,
+      "last_update": "2026-09-01",
+      "days_since_update": 31,
+      "stale": true,
+      "category": null,
+      "url": "https://www.usajobs.gov/job/812300000"
+    }
+  ]
+}
+```
+
+The body is sent as ASCII JSON, so characters such as `—` arrive as `\u2014`; any JSON parser reads them back. A posting or application value the run doesn't have is `null`, never a made-up `0` or `""`. Runs made before this channel existed have no `location`, `pay_min` or `pay_max`, so `deliver <run id>` sends `null` for them.
+
+| Field | Meaning |
+|---|---|
+| `schema` | Always `"usajobs-monitor/run/v1"` for this layout. Fields may be added to v1; a change that would break a receiver gets a new version. |
+| `run_id` | The run's folder name. Each channel sends a run at most once, but a receiver can use this to drop a repeat. |
+| `profile` | The profile's name: its file name without `.toml` or `.json` (`budget-dc` for `--profile budget-dc`, `usajobs-monitor` for `./usajobs-monitor.toml`). |
+| `status` | `"ok"`, or `"error"` for a failed run's notice. |
+| `preview` | `true` only in the file `run --preview-delivery` writes. |
+| `generated_at` | When this body was built. It's covered by the signature, so a receiver can refuse an old one replayed. |
+| `finished_at` | When the run finished. |
+| `headline` | The same one-line summary as the email subject. |
+| `message` | For a failed run, the fixed failure notice (never error text); otherwise `null`. |
+| `incomplete` | `true` when some searches failed, so jobs may be missing. |
+| `baseline` | `true` on a run with no earlier history, when nothing can be flagged new. |
+| `settings` | The `delivery.max_items` and `delivery.near_misses` used to pick `postings`. |
+| `counts` | Totals for the whole run, not just the jobs listed: `jobs_reviewed`, `searches`, `matches`, `target_agency_matches`, `watch_list`, `near_misses`, `new_matches`, `new_watch_list`, `new_near_misses`, `closing_soon`, `applications_in_progress`, `dropped`. `null` for a failed run. |
+| `postings` | The jobs the messages list: the first `max_items` matches, watch-list jobs and near misses (near misses only when new, unless `near_misses = "all"`), then any job closing soon that those left out (up to 25). Each job appears once, in that order. |
+| `applications` | Up to 25 applications in progress (`applied`, `interview` or `offer` in your decisions file), longest wait first. Empty when `report.applications = false`. |
+
+Each posting has `control_number`, `title`, `agency`, `location`, `grade` (as the posting shows it, for example `GS-13` or `GS-12 - 13`), `pay_min` and `pay_max` (whole dollars a year; hourly, biweekly and other rates are annualized the way the salary rules compare them, 2,087 hours a year for hourly pay), `close_date` (`YYYY-MM-DD`, the day the announcement shows), `url` (the USAJOBS announcement; any other link is left out), `category` (`match`, `watch` or `near_miss`), `new` (not in the last run), `closing_soon` (closes within `report.closing_soon_days`) and `ai_fit`. `ai_fit` is `null` without [fit notes](AI.md); otherwise `level` is `strong`, `possible`, `stretch` or `unlikely`, `note` is the first sentence of the note, and `main_gap` is the biggest gap it found, or `null`.
+
+Each application has `control_number`, `title`, `agency`, `status`, `applied_on`, `days_since_applied`, `last_update`, `days_since_update`, `stale` (no update in 30 days or more), `category` (the list the posting is on in this run, or `null`) and `url`. The note you wrote in your decisions file is never sent.
+
+#### Checking the signature
+
+With `secret_env` set, each request carries `X-Usajobs-Monitor-Signature: sha256=<hex>`: the HMAC-SHA256 of the exact body bytes, keyed with the secret. Compute it over the raw body as received, before parsing (re-encoding the JSON changes the bytes), and compare in constant time. Header names are case-insensitive. In Python:
+
+```python
+import hashlib
+import hmac
+
+def verify(body: bytes, header: str, secret: str) -> bool:
+    expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, header or "")
+```
+
+Pick a long random secret, for example the output of `python3 -c "import secrets; print(secrets.token_hex(32))"`, and give the receiver the same value.
+
+`run --preview-delivery` writes the document to `webhook.json` in the run's `delivery-preview` folder, with `"preview": true`. It reads no secret, so it has no signature. To try your receiver with it, `curl -H "Content-Type: application/json" --data-binary @webhook.json "$USAJOBS_WEBHOOK_URL"` (that sends it, unsigned).
 
 ### Delivery records
 
