@@ -126,6 +126,9 @@ def _item(entry: dict, *, eligibility: bool = True, shared: frozenset[str] = fro
             and _numbers(promotion) != _numbers(facts[-1])):
         facts[-1] += f" (promotes to {promotion})"
     facts.append(f"closes {close_date(entry.get('close_date'))}")
+    # Short posting-detail tags ("Remote", "Clearance: Secret"); the summary leaves out what is usual.
+    tags = entry.get("tags") if isinstance(entry.get("tags"), list) else []
+    facts += [text(tag)[:60] for tag in tags[:6] if isinstance(tag, str) and tag.strip()]
     level = text(entry.get("ai_level"), "")
     if level:
         facts.insert(0, f"{level} fit")

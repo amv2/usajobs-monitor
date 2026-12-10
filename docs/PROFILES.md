@@ -59,6 +59,7 @@ How the main settings work together:
 | `mismatch_terms`, `mismatch_job_series` | Wrong occupation. Terms match whole words in the title only, so boilerplate like "from doctors to nurses" doesn't exclude a budget job. |
 | `excluded_job_series` | Dropped only when every series on the posting is in this list, so postings that also hire under one of your series still come through. |
 | `exclude_senior_executive`, `excluded_pay_plans` | Drop SES and equivalent roles, plus any agency-specific executive pay plans you add. |
+| `require_telework`, `require_remote`, `exclude_clearances`, `max_travel`, `supervisory` | Optional work-arrangement filters, off by default. A posting that doesn't say is kept. See the [config reference](CONFIG_REFERENCE.md#filters). |
 
 **Tip:** run once, then read the near misses and the reason each one failed. They show you what each setting is filtering out, which is the fastest way to tune it.
 

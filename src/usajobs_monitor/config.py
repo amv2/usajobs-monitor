@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from . import keychain
+from .jobs import TRAVEL_LEVELS
 
 DEFAULT_CONFIG_NAME = "usajobs-monitor.toml"
 PLACEHOLDER_VALUES = {"", "PUT_YOUR_USAJOBS_API_KEY_HERE", "PUT_YOUR_EMAIL_HERE"}
@@ -64,6 +65,7 @@ DELIVERY_SECRET_ENV = {
 }
 SMTP_SECURITY = {"ssl": 465, "starttls": 587}
 TARGET_MATCH_MODES = ("at_grade", "above_grade")
+SUPERVISORY_CHOICES = ("any", "only", "exclude")  # filters.supervisory
 # The optional AI add-on ([ai]); see fit.py. Nothing here is used unless asked for.
 # Ready-made setups for AI command-line tools people already have, so a profile names
 # the tool instead of spelling out its flags. Each runs with its file and shell tools
@@ -295,7 +297,9 @@ def validate_config(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
     check.unknown(filters, "filters", {"salary_upper_must_exceed", "near_miss_upper_salary_must_exceed",
                                        "near_miss_min_gs_grade", "min_gs_grade", "watch_list", "mismatch_terms",
                                        "mismatch_job_series", "excluded_job_series", "exclude_senior_executive",
-                                       "excluded_pay_plans", "senior_executive_terms", "temporary_terms"})
+                                       "excluded_pay_plans", "senior_executive_terms", "temporary_terms",
+                                       "require_telework", "require_remote", "exclude_clearances", "max_travel",
+                                       "supervisory"})
     check.number(filters, "salary_upper_must_exceed", "filters", 0)
     check.number(filters, "near_miss_upper_salary_must_exceed", "filters", 0)
     check.number(filters, "near_miss_min_gs_grade", "filters", None, integer=True)
@@ -308,6 +312,7 @@ def validate_config(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
                   hint="expected a two-letter pay plan code like \"EM\"")
     check.strings(filters, "senior_executive_terms", "filters", DEFAULT_SENIOR_EXECUTIVE_TERMS)
     check.strings(filters, "temporary_terms", "filters", DEFAULT_TEMPORARY_TERMS)
+    _check_posting_details(check, filters, search)
     watch = filters.get("watch_list")
     if watch is None:
         filters["watch_list"] = {}
@@ -374,6 +379,29 @@ def validate_config(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
     if check.errors:
         raise ConfigError(check.errors)
     return config, check.warnings
+
+
+def _check_posting_details(check: _Checker, filters: dict[str, Any], search: dict[str, Any]) -> None:
+    """The optional telework, remote, clearance, travel and supervisory filters, all off by default.
+    ``max_travel`` is stored as the USAJOBS category's own spelling."""
+    check.boolean(filters, "require_telework", "filters", False)
+    check.boolean(filters, "require_remote", "filters", False)
+    check.strings(filters, "exclude_clearances", "filters", [], pattern=r"\S.*",
+                  hint='expected clearance wording such as "Top Secret"')
+    check.string(filters, "supervisory", "filters", "any", choices=SUPERVISORY_CHOICES)
+    travel = filters.get("max_travel")
+    if travel is None or travel == "":
+        filters["max_travel"] = ""
+    else:
+        wanted = " ".join(travel.split()).casefold() if isinstance(travel, str) else None
+        label = next((level for level in TRAVEL_LEVELS if level.casefold() == wanted), None)
+        if label is None:
+            check.error("filters.max_travel", "expected one of " + ", ".join(f'"{level}"' for level in TRAVEL_LEVELS))
+        else:
+            filters["max_travel"] = label
+    if filters.get("require_remote") is True and search.get("include_remote_jobs") is False:
+        check.warnings.append("filters.require_remote: search.include_remote_jobs is off, so only the remote jobs "
+                              "your location searches happen to return can match")
 
 
 def _check_presets(check: _Checker, eligibility: dict[str, Any]) -> None:

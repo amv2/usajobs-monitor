@@ -22,10 +22,18 @@ class Code(str, Enum):
     OCCUPATION_MISMATCH = "occupation_mismatch"
     EXCLUDED_SERIES = "excluded_series"
     NO_ROLE_SIGNAL = "no_role_signal"
+    # The optional posting-detail filters (filters.require_telework and the rest).
+    NO_TELEWORK = "no_telework"
+    NOT_REMOTE = "not_remote"
+    EXCLUDED_CLEARANCE = "excluded_clearance"
+    TRAVEL = "travel"
+    SUPERVISORY = "supervisory"
+    NOT_SUPERVISORY = "not_supervisory"
 
 
 # Failures that can never become a fit, so they are never near misses.
 # Eligibility and appointment-type failures are deliberately not hard-no.
+# The posting-detail filters are your own exclusions, like excluded series.
 HARD_NO = frozenset({
     Code.INTERNAL_OTHER_AGENCY,
     Code.SENIOR_EXEC_PAY_PLAN,
@@ -34,6 +42,12 @@ HARD_NO = frozenset({
     Code.OCCUPATION_MISMATCH,
     Code.EXCLUDED_SERIES,
     Code.NO_ROLE_SIGNAL,
+    Code.NO_TELEWORK,
+    Code.NOT_REMOTE,
+    Code.EXCLUDED_CLEARANCE,
+    Code.TRAVEL,
+    Code.SUPERVISORY,
+    Code.NOT_SUPERVISORY,
 })
 
 

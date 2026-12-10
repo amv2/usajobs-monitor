@@ -11,14 +11,19 @@ from pathlib import Path
 from typing import Any
 
 from .jobs import (
+    TRAVEL_LEVELS,
     agency_display,
     as_text,
+    detail_cells,
+    details_display,
     grade_display,
     job_id,
     job_url,
     location_display,
     occupational_series_display,
     pay_plan_display,
+    posting_details,
+    posting_tags,
     promotion_potential_display,
     salary_display,
 )
@@ -139,13 +144,18 @@ def active_filters_text(config: dict[str, Any], decisions_name: str) -> list[str
         line += " Obvious occupational mismatches are excluded by job title and job series, not announcement boilerplate."
     lines.append(line)
 
+    details = posting_detail_filters_text(filters)
+    if details:
+        lines.append(details)
+
     near_floor = float(filters.get("near_miss_upper_salary_must_exceed") or 0)
     line = "Near misses: postings excluded only for salary, eligibility route, or appointment type"
     if near_floor:
         line += f" whose upper pay exceeds {_money(near_floor)}"
     if filters.get("near_miss_min_gs_grade"):
         line += f" (GS-scale postings must reach grade {filters['near_miss_min_gs_grade']})"
-    line += ". Hard-no failures (mismatches, executive roles, excluded series, other agencies' internal postings, no role signal) are never listed."
+    line += (". Hard-no failures (mismatches, executive roles, excluded series, other agencies' internal postings, "
+             "no role signal" + (", the posting-detail rules above" if details else "") + ") are never listed.")
     lines.append(line)
 
     lines.append(f"Your decisions: postings marked not interested, rejected, withdrawn or cancelled in {decisions_name} "
@@ -156,6 +166,28 @@ def active_filters_text(config: dict[str, Any], decisions_name: str) -> list[str
                      "then unrated ones, then stretches and unlikely fits. Nothing is hidden, and the AI judges only "
                      "the minimum qualifications, not the assessment questionnaire.")
     return lines
+
+
+def posting_detail_filters_text(filters: dict[str, Any]) -> str:
+    """The telework, remote, clearance, travel and supervisory rules in effect, as one line, or ""."""
+    rules = []
+    if filters.get("require_remote"):
+        rules.append("remote jobs only")
+    elif filters.get("require_telework"):
+        rules.append("telework eligible or remote jobs only")
+    clearances = [term.strip() for term in filters.get("exclude_clearances") or [] if term.strip()]
+    if clearances:
+        rules.append("security clearances excluded: " + ", ".join(clearances))
+    if filters.get("max_travel") in TRAVEL_LEVELS:
+        rules.append(f"travel at most {filters['max_travel'].lower()}")
+    if filters.get("supervisory") == "only":
+        rules.append("supervisory positions only")
+    elif filters.get("supervisory") == "exclude":
+        rules.append("supervisory positions excluded")
+    if not rules:
+        return ""
+    return ("Posting details: " + "; ".join(rules) + ". A detail the posting doesn't give never excludes it; "
+            "supervisory status comes from the title (\"Supervisory ...\") when USAJOBS doesn't say.")
 
 
 def add_job_paragraph(doc: Any, result: ReviewResult, view: RunView, *, reason: str = "", show_score: bool = False) -> None:
@@ -175,6 +207,7 @@ def add_job_paragraph(doc: Any, result: ReviewResult, view: RunView, *, reason: 
     p.add_run(f"\nLocation: {location_display(job) or 'Not listed'}")
     p.add_run(f"\nSalary: {salary_display(job) or 'Not listed'}")
     p.add_run(f"\nClose date: {job.get('ApplicationCloseDate', 'Not listed')}")
+    p.add_run(f"\nDetails: {details_display(job)}")
     if view.your_status(result):
         p.add_run(f"\nYour status: {view.your_status(result)}")
     if view.fit_text(result):
@@ -296,13 +329,18 @@ def write_word(path: Path, results: list[ReviewResult], config: dict[str, Any], 
     doc.save(path)
 
 
+# Posting details (jobs.detail_cells) go after every older column, so those keep their places.
+DETAIL_COLUMNS = [("Telework", 11), ("Remote", 10), ("Security Clearance", 22), ("Travel", 18),
+                  ("Relocation Paid", 12), ("Supervisory", 12), ("Openings", 10), ("Drug Test", 10),
+                  ("Closing Type", 22)]
 EXCEL_HEADERS = [
     "Status", "Score", "Title", "Agency", "Department", "Pay Plan", "Grade",
     "Promotion Potential / Full Performance Level", "Occupational Series", "Location", "Salary",
     "Close Date", "USAJOBS URL", "Exclusion Reasons", "Eligibility Basis", "Flags", "Your Status", "Control Number",
-    "AI Fit", "AI Gaps",
+    "AI Fit", "AI Gaps", *(name for name, _ in DETAIL_COLUMNS),
 ]
-EXCEL_WIDTHS = [12, 8, 38, 32, 26, 16, 14, 38, 28, 30, 24, 16, 48, 52, 70, 22, 24, 16, 14, 50]
+EXCEL_WIDTHS = [12, 8, 38, 32, 26, 16, 14, 38, 28, 30, 24, 16, 48, 52, 70, 22, 24, 16, 14, 50,
+                *(width for _, width in DETAIL_COLUMNS)]
 
 
 def excel_row(status: str, result: ReviewResult, view: RunView, reasons: str) -> list[Any]:
@@ -313,7 +351,7 @@ def excel_row(status: str, result: ReviewResult, view: RunView, reasons: str) ->
         promotion_potential_display(job), occupational_series_display(job), location_display(job),
         salary_display(job), job.get("ApplicationCloseDate", ""), job_url(job), reasons,
         result.eligibility_basis, view.flag_text(result), view.your_status(result), job_id(job),
-        view.fit_text(result), view.fit_gap_text(result),
+        view.fit_text(result), view.fit_gap_text(result), *detail_cells(job),
     ]
 
 
@@ -442,6 +480,8 @@ def summary_entry(result: ReviewResult, view: RunView, *, with_reasons: bool = F
         "ai_note": first_sentence(view.fit_summaries.get(job_id(job), "")),
         "ai_gap": shorten(view.fit_main_gaps.get(job_id(job), ""), 200),
         "qualification_summary": re.sub(r"\s+", " ", as_text(job.get("QualificationSummary"))).strip()[:QUALIFICATION_CHARS],
+        "posting_details": posting_details(job).record(),
+        "tags": posting_tags(job),
     }
     if with_reasons:
         entry["exclusion_reasons"] = [str(r) for r in result.reasons]
@@ -519,6 +559,7 @@ def _html_job(result: ReviewResult, view: RunView, reason: str = "") -> str:
         ("Location", location_display(job) or "Not listed"),
         ("Salary", salary_display(job) or "Not listed"),
         ("Closes", str(job.get("ApplicationCloseDate", "") or "Not listed").partition("T")[0]),
+        ("Details", details_display(job)),
     ]
     if view.your_status(result):
         facts.append(("Your status", view.your_status(result)))

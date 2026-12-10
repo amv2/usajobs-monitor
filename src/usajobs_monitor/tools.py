@@ -22,6 +22,7 @@ from .jobs import (
     location_display,
     occupational_series_display,
     pay_plan_display,
+    posting_details,
     promotion_potential_display,
     salary_display,
 )
@@ -65,6 +66,7 @@ def posting(job: dict[str, Any]) -> dict[str, Any]:
         "promotion_potential": promotion_potential_display(job),
         "series": occupational_series_display(job),
         "close_date": closes.isoformat() if closes else "",
+        "posting_details": posting_details(job).record(),
     }
 
 

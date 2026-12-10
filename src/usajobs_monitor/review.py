@@ -10,8 +10,11 @@ from typing import Any
 from .config import current_agency_terms, scoring
 from .jobs import (
     GS_SCALE_PAY_PLANS,
+    NO,
     NON_PERMANENT_OFFERING_CODES,
     PERMANENT_OFFERING_CODE,
+    TRAVEL_LEVELS,
+    YES,
     as_text,
     collect_text,
     details,
@@ -20,6 +23,7 @@ from .jobs import (
     job_category_codes,
     job_pay_plans,
     mapping_list,
+    posting_details,
     salary_upper,
     series_label,
 )
@@ -312,6 +316,31 @@ def pay_reason(job: dict[str, Any], filters: dict[str, Any]) -> Reason | None:
     return None
 
 
+def posting_detail_reasons(job: dict[str, Any], filters: dict[str, Any]) -> list[Reason]:
+    """Reasons from the optional telework, remote, clearance, travel and supervisory filters.
+    A detail the posting doesn't give never excludes it."""
+    found = posting_details(job)
+    reasons = []
+    # A remote job has no duty station to telework from, so USAJOBS often marks it not
+    # telework eligible; it still meets a telework requirement.
+    if filters.get("require_telework") and found.telework == NO and found.remote != YES:
+        reasons.append(Reason(Code.NO_TELEWORK, "not telework eligible"))
+    if filters.get("require_remote") and found.remote == NO:
+        reasons.append(Reason(Code.NOT_REMOTE, "not a remote job"))
+    # Whole words, like the other exclusion phrases: "secret" matches "Top Secret/SCI", and "q" doesn't match "required".
+    if found.clearance and contains_any(found.clearance, filters.get("exclude_clearances", [])):
+        reasons.append(Reason(Code.EXCLUDED_CLEARANCE, f"excluded security clearance ({found.clearance})"))
+    limit = filters.get("max_travel")
+    if limit and found.travel and TRAVEL_LEVELS.index(found.travel) > TRAVEL_LEVELS.index(limit):
+        reasons.append(Reason(Code.TRAVEL, f"travel required: {found.travel} (your limit: {limit})"))
+    supervisory = filters.get("supervisory", "any")
+    if supervisory == "only" and found.supervisory == NO:
+        reasons.append(Reason(Code.NOT_SUPERVISORY, "not a supervisory position"))
+    elif supervisory == "exclude" and found.supervisory == YES:
+        reasons.append(Reason(Code.SUPERVISORY, "supervisory position"))
+    return reasons
+
+
 def review_job(job: dict[str, Any], config: dict[str, Any]) -> ReviewResult:
     filters = config["filters"]
     search = config["search"]
@@ -355,6 +384,8 @@ def review_job(job: dict[str, Any], config: dict[str, Any]) -> ReviewResult:
         label = series_label(job, code)
         text_label = f"excluded occupational/job series {code} ({label})" if label else f"excluded occupational/job series {code}"
         reasons.append(Reason(Code.EXCLUDED_SERIES, text_label))
+
+    reasons.extend(posting_detail_reasons(job, filters))
 
     # Role signals: the title is the strongest evidence, then the job series,
     # then keyword phrases found anywhere in the announcement.
