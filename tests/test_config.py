@@ -99,6 +99,17 @@ class ValidationTests(unittest.TestCase):
         config, _ = validate_config({**MINIMAL, "report": {"title": " Budget jobs "}})
         self.assertEqual(config["report"]["title"], " Budget jobs ")
 
+    def test_keep_runs_defaults_to_keeping_every_run(self):
+        config, _ = validate_config(MINIMAL)
+        self.assertEqual(config["report"]["keep_runs"], 0)
+        config, warnings = validate_config({**MINIMAL, "report": {"keep_runs": 30}})
+        self.assertEqual((config["report"]["keep_runs"], warnings), (30, []))
+        for bad, message in ((-1, "must not be negative"), (2.5, "expected an integer"),
+                             (True, "expected an integer"), ("30", "expected an integer")):
+            with self.subTest(keep_runs=bad):
+                self.assertEqual(self.errors({**MINIMAL, "report": {"keep_runs": bad}}),
+                                 [f"report.keep_runs: {message}"])
+
     def test_old_json_layout_still_loads(self):
         raw = {
             "credentials": {"email": "PUT_YOUR_EMAIL_HERE", "api_key": "PUT_YOUR_USAJOBS_API_KEY_HERE"},

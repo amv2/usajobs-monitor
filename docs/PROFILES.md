@@ -132,4 +132,4 @@ usajobs-monitor run --profile sam             # run one
 usajobs-monitor run --all                     # run every profile, one after another
 ```
 
-Every command takes `--profile NAME` or `--config PATH`. With neither, it uses `./usajobs-monitor.toml`, or your only profile if you have just one. `run --all` refuses to start if two profiles share a reports folder.
+Every command takes `--profile NAME` or `--config PATH`. With neither, it uses `./usajobs-monitor.toml`, or your only profile if you have just one. `run --all` skips a profile with a config problem, and two profiles that share a reports folder, and says why on standard error; the other profiles still run, and it exits non-zero, naming the profiles that didn't finish cleanly.

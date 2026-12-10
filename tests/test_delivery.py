@@ -561,6 +561,27 @@ class RunnerDeliveryTests(DeliveryFixture):
         self.assertNotIn("secret detail", body["content"])
         self.assertFalse((reports / OFFICE_REPORTS[0]).exists())
 
+    def test_failure_reason_stays_local_and_out_of_the_notice(self):
+        reports = self.base / "reports"
+        settings = Settings(config=self.settings.config, config_path=self.settings.config_path,
+                            reports_dir=reports, decisions_path=self.base / "d.csv", resume_folder=None)
+
+        def bad_key(settings, out):
+            from usajobs_monitor import api
+            try:
+                raise urllib.error.HTTPError(api.USAJOBS_SEARCH_URL, 401, "Unauthorized", None, None)
+            except urllib.error.HTTPError as exc:
+                raise api.SearchFailed(4, 4) from exc
+        with patch.object(runner, "run_search", side_effect=bad_key):
+            code, outcome = runner.run(settings, lambda run_dir: delivery.deliver(run_dir, settings, env=self.env))
+        self.assertEqual((code, outcome["delivery_status"]), (1, "accepted"))
+        detail = outcome["search_failure"]["detail"]
+        self.assertIn("HTTP 401", detail)
+        content = json.loads(self.http.call_args.args[0].data)["content"]
+        self.assertIn("run failed", content)
+        for leaked in ("401", "Unauthorized", "USAJOBS_API_KEY", "4 of 4"):
+            self.assertNotIn(leaked, content)
+
 
 if __name__ == "__main__":
     unittest.main()

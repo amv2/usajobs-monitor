@@ -104,8 +104,18 @@ def cmd_search(args: argparse.Namespace) -> int:
     try:
         summary = run_search(settings, output)
     except Exception as exc:  # noqa: BLE001
-        # Name the failure without echoing request headers or config values.
-        print(f"Search failed ({type(exc).__name__}): {exc}", file=sys.stderr)
+        from .runner import error_chain, failure_reason
+        # The reason, then each error's text for troubleshooting. That text can quote
+        # the API's reply, so it is shown on screen only (runs save just the reason),
+        # with the credentials replaced by their names.
+        print(f"Search failed: {failure_reason(exc)['detail']}", file=sys.stderr)
+        credentials = settings.config.get("credentials") or {}
+        for error in error_chain(exc):
+            text = str(error)
+            for key, name in (("api_key", "USAJOBS_API_KEY"), ("email", "USAJOBS_EMAIL")):
+                if credentials.get(key):
+                    text = text.replace(credentials[key], f"<{name}>")
+            print(f"  {type(error).__name__}: {text}", file=sys.stderr)
         return 1
     print(f"Reviewed {summary['jobs_reviewed']} jobs across {summary['usajobs_searches']} USAJOBS searches.")
     print(f"Matches: {summary['matches_after_final_filters']}  Watch list: {summary['watch_list_count']}  "
@@ -141,34 +151,65 @@ def cmd_run(args: argparse.Namespace) -> int:
               file=sys.stderr)
         return 2
     print(json.dumps(outcome, indent=2))
+    failure = outcome.get("search_failure") or {}
+    if failure.get("detail"):
+        # The saved reason only: exception text can quote the API's reply.
+        which = (f"--profile {args.profile}" if getattr(args, "profile", None)
+                 else f"--config {shlex.quote(str(args.config))}")
+        print(f"Run failed: {failure['detail']}\n"
+              f"To see the full error on screen, run: usajobs-monitor search {which}", file=sys.stderr)
     return code
 
 
+def _profile_problems(saved: list[tuple[str, Path]]) -> dict[str, str]:
+    """Each profile that can't run, with why: its config is invalid, or it shares
+    a reports folder with another profile (their history and decisions would mix)."""
+    problems: dict[str, str] = {}
+    folders: dict[Path, list[str]] = {}
+    for name, path in saved:
+        try:
+            folders.setdefault(load_settings(path, require_credentials=False).reports_dir, []).append(name)
+        except ConfigError as exc:
+            problems[name] = str(exc)
+        except OSError as exc:
+            problems[name] = f"{path.name} could not be read ({type(exc).__name__})."
+    for reports, names in folders.items():
+        if len(names) > 1:
+            for name in names:
+                problems[name] = (f"Profiles {' and '.join(names)} share the reports folder {reports}; give each its "
+                                  "own paths.reports_dir so their history and decisions stay separate.")
+    return problems
+
+
 def _run_all(args: argparse.Namespace) -> int:
-    """Run every saved profile in turn; the exit code is the worst one."""
+    """Run every saved profile in turn; the exit code is the worst one. A profile
+    that can't run is reported and skipped, and the others still run."""
     from . import profiles
 
     saved = profiles.list_profiles()
     if not saved:
         print(f"No saved profiles in {profiles.profiles_dir()}. Create one with: usajobs-monitor init", file=sys.stderr)
         return 2
-    folders: dict[Path, str] = {}
-    for name, path in saved:
-        reports = load_settings(path, require_credentials=False).reports_dir
-        if reports in folders:
-            print(f"Profiles {folders[reports]} and {name} share the reports folder {reports}; give each its own "
-                  "paths.reports_dir so their history and decisions stay separate.", file=sys.stderr)
-            return 2
-        folders[reports] = name
+    problems = _profile_problems(saved)
     worst = 0
+    failed: list[str] = []
     for name, path in saved:
         print(f"== {name} ==")
-        try:
-            code = cmd_run(argparse.Namespace(**{**vars(args), "all": False, "config": path}))
-        except ConfigError as exc:
-            print(str(exc), file=sys.stderr)
+        if name in problems:
+            print(f"Profile {name} skipped: {problems[name]}", file=sys.stderr)
             code = 2
+        else:
+            try:
+                code = cmd_run(argparse.Namespace(**{**vars(args), "all": False, "config": path, "profile": name}))
+            except ConfigError as exc:
+                print(f"Profile {name}: {exc}", file=sys.stderr)
+                code = 2
+        if code:
+            failed.append(name)
         worst = max(worst, code)
+    if failed:
+        print(f"run --all: {len(failed)} of {len(saved)} profiles did not finish cleanly: {', '.join(failed)}",
+              file=sys.stderr)
     return worst
 
 
