@@ -1,11 +1,11 @@
 # usajobs-monitor config reference
 
-Template: [examples/usajobs-monitor.example.toml](../examples/usajobs-monitor.example.toml). Worked example: [profiles/financial-management-dc.toml](../profiles/financial-management-dc.toml)
+Template: [examples/usajobs-monitor.example.toml](../examples/usajobs-monitor.example.toml). Worked example: [profiles/financial-management-dc.toml](../profiles/financial-management-dc.toml). Settings that are going away, and when: [DEPRECATIONS.md](DEPRECATIONS.md).
 
 ## Format
 
 - **TOML** (`usajobs-monitor.toml`). Python 3.11+ reads it with the built-in `tomllib`, so there is no new dependency, and users get comments in their config.
-- **JSON** with the same keys is also accepted, so an existing `usajobs_config.json` keeps working (see "Old keys" below).
+- **JSON** with the same keys is also accepted, so an existing `usajobs_config.json` keeps working once its credentials are moved out. Its old key names are deprecated (see "Old keys" below); JSON itself is not.
 - Pick a file with `--config PATH`, or a saved profile with `--profile NAME` (a file in the profiles folder; see the README's "Several profiles"). Default: `./usajobs-monitor.toml`, or your only saved profile when that file doesn't exist.
 - `usajobs-monitor init` writes a new profile by asking questions.
 - `usajobs-monitor check-config` validates the file and reports errors by path (for example `filters.watch_list.grades[0]: expected an integer`). Unknown keys produce a warning.
@@ -26,9 +26,9 @@ Template: [examples/usajobs-monitor.example.toml](../examples/usajobs-monitor.ex
 | `USAJOBS_EMAIL` | The email you registered with USAJOBS. Sent as the `User-Agent` header, as the API requires. |
 | `USAJOBS_API_KEY` | Your key from developer.usajobs.gov. |
 
-A `[credentials]` block in the file still works for backward compatibility; `check-config` warns when it is used, and the environment variables win if both exist.
+The config file can't hold them. Since 0.5, an `email` or `api_key` value in a `[credentials]` block is an error that names the variable to set instead (from 0.1 to 0.4 it was a warning). Empty values and the original template's placeholders are still allowed, so an old file only needs the real values taken out.
 
-With the optional extra (`pip install "usajobs-monitor[keyring]"`), any credential or delivery secret can instead live in the OS keychain under the same variable name: `usajobs-monitor credentials set USAJOBS_API_KEY`. The order is environment variable, then keychain, then the file's `[credentials]` block. Keychain entries use the service `usajobs-monitor` and the variable name as the account; a custom `password_env` (or other `*_env`) name is looked up under that name. `USAJOBS_KEYRING=0` turns keychain lookups off. `usajobs-monitor credentials status --config PATH` shows where each value comes from without printing it.
+With the optional extra (`pip install "usajobs-monitor[keyring]"`), any credential or delivery secret can instead live in the OS keychain under the same variable name: `usajobs-monitor credentials set USAJOBS_API_KEY`. The order is environment variable, then keychain. Keychain entries use the service `usajobs-monitor` and the variable name as the account; a custom `password_env` (or other `*_env`) name is looked up under that name. `USAJOBS_KEYRING=0` turns keychain lookups off. `usajobs-monitor credentials status --config PATH` shows where each value comes from without printing it.
 
 ## `[paths]`
 
@@ -158,7 +158,7 @@ When presets disagree, `excepted` beats `competitive` for `service` (an excepted
 | Key | Default | Meaning |
 |---|---|---|
 | `report.title` | `"USAJOBS Job Monitor"` | Title on every report and on the fit notes. A blank title uses the default. The "Active filters" paragraph is generated from this config. |
-| `report.formats` | `["docx", "xlsx"]` | Which reports to write: `html` (`usajobs_digest.html`, a self-contained page that opens in any browser), `csv` (`usajobs_jobs.csv`, every reviewed job with the list it landed on), `docx` (Word briefing), `xlsx` (Excel tracker). The default keeps older configs writing what they always did; `init` writes `["html", "csv"]`. |
+| `report.formats` | `["docx", "xlsx"]`, changing to `["html", "csv"]` in 0.6 | Which reports to write: `html` (`usajobs_digest.html`, a self-contained page that opens in any browser), `csv` (`usajobs_jobs.csv`, every reviewed job with the list it landed on), `docx` (Word briefing), `xlsx` (Excel tracker). The default keeps older configs writing what they always did; `init` writes `["html", "csv"]`. Leaving it out prints a warning, because the default changes in 0.6: set `["docx", "xlsx"]` to keep today's reports. |
 | `report.closing_soon_days` | `3` | 1 to 14. A listed job closing within this many days (counting today) is flagged CLOSING SOON, and delivered messages open with a "Closing soon" list of those jobs, soonest first, labeled "closes today", "closes tomorrow" or the weekday. That list is not cut by `delivery.max_items`. Jobs you marked `applied`, `interview` or `offer` are left out. Set it to the longest gap between your runs plus a day or two, so one missed run still flags a deadline: 3 to 5 for a Monday/Wednesday/Friday schedule, 8 or more for weekly. |
 | `report.applications` | `true` | List your applications in progress (`applied`, `interview` or `offer` in `paths.decisions_file`) on every run, even after a posting closes and leaves the search results. Delivered messages get a count near the top and a "Your applications" section at the end, and the HTML and Word reports get the same section: date applied, days waiting, last update, and a "no update in 30 days" mark. The Excel tracker gets an Applications sheet with every application, ended ones included. Notes never go to chat messages. With no applications nothing changes. `false` leaves them out everywhere. |
 | `scoring.*` | see sample | Ranking weights and pay tiers. Optional; the defaults equal today's behavior. |
@@ -226,7 +226,7 @@ Off unless you set `fit_notes = true` or run `usajobs-monitor fit`. Needs `pip i
 | `resume` | `""` | Your resume: `.md`, `.txt`, `.docx` or `.pdf` (relative paths are from this file), or a folder of versions of it (the top level only; with more than 5, the 5 most recently changed are used and the run says how many were left out). Empty uses the resumes in `paths.resume_folder`. With several, each posting is judged by the version that fits it best, named next to the fit level. |
 | `resume_choice` | `"all"` | With several resume versions, which ones go with each posting. `"all"`: every version, and the AI picks. `"match"`: the tool picks one version per posting on your computer (`resume_rules` first, then the version whose distinctive words best match the posting's title and qualifications) and sends only that one. Smaller prompts, and less of your resume leaves your computer. The wording pick is cautious: unless one version scores at least 1.5 times the next, that posting gets every version, as with `"all"`. |
 | `resume_rules` | `{}` | Only with `resume_choice = "match"`: a table of version name = list of terms, checked in the order written. A 4-digit term matches the posting's job series; any other a whole word or phrase in its title (`*` matches any ending). Name a version by its short name in the reports, its file name, or its file name without the suffix. For example `Budget = ["0560", "budget"]`. |
-| `provider` | `"anthropic"` | How the AI is reached; [AI.md](AI.md) explains each. `"claude-cli"`, `"codex-cli"`, `"gemini-cli"`: the Claude Code, OpenAI Codex or Gemini command-line tool, signed in with your subscription, run with its tools off. `"ollama"`: a local model. `"anthropic"`: the Claude API with an API key. `"openai"`: any service or local server with the OpenAI Chat Completions API (OpenAI, Gemini, OpenRouter, LM Studio and others; `base_url` below). `"command"`: any program (`command` below). `"package.module:factory"`: your own Python provider. All but `"anthropic"` and `"openai"` run code, so they also need `USAJOBS_ALLOW_AI_PROVIDER` in the environment set to the provider's name (`claude-cli`), the exact command line, or the factory path; a profile alone can't turn them on, and `check-config` prints the value to set. `"openai"` needs it only for a `base_url` that isn't a known service or on this computer. |
+| `provider` | `"anthropic"` | How the AI is reached; [AI.md](AI.md) explains each. `"claude-cli"`, `"codex-cli"`, `"gemini-cli"`: the Claude Code, OpenAI Codex or Gemini command-line tool, signed in with your subscription, run with its tools off. `"ollama"`: a local model. `"anthropic"`: the Claude API with an API key. `"openai"`: any service or local server with the OpenAI Chat Completions API (OpenAI, Gemini, OpenRouter, LM Studio and others; `base_url` below). `"command"`: any program (`command` below). `"package.module:factory"`: your own Python provider; deprecated (a warning) and removed in 0.6, so use `"command"` instead. All but `"anthropic"` and `"openai"` run code, so they also need `USAJOBS_ALLOW_AI_PROVIDER` in the environment set to the provider's name (`claude-cli`), the exact command line, or the factory path; a profile alone can't turn them on, and `check-config` prints the value to set. `"openai"` needs it only for a `base_url` that isn't a known service or on this computer. |
 | `model` | `"claude-opus-5-5"` for `anthropic`, otherwise the tool's own default | The model name. Required for `ollama` (the model you pulled, for example `"llama3.1"`) and `openai` (a name the server knows, for example `"gpt-5"`). Not used with `command`. |
 | `effort` | `"medium"`; not sent with `openai` | `low`, `medium`, `high`, `xhigh` or `max`. Higher is more thorough and costs more. With `openai` it's sent as `reasoning_effort` only when set; leave it out for models without reasoning. |
 | `api_key_env` | `"ANTHROPIC_API_KEY"`; with `openai`, the service's usual variable (`OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, ...) | The variable (or keychain entry) holding the API key. A key in the file is an error. With `openai`, required for a service the tool doesn't know, and optional for a server on this computer. |
@@ -239,15 +239,15 @@ Off unless you set `fit_notes = true` or run `usajobs-monitor fit`. Needs `pip i
 
 Notes are cached in `usajobs_fit_notes_cache.json` in `paths.reports_dir` for 45 days, keyed by posting, the resume text sent and model, so unchanged postings cost nothing on later runs. A failed note is reported in `fit_notes` and `search_warnings` in `usajobs_last_run.json` and never fails the run. An answer that isn't the JSON asked for is asked for once more; `fit_notes.retried` counts those postings, and each unreadable answer is kept in the run folder as `usajobs_fit_raw_<control number>.txt` (kept with the run's other files, never sent with your alerts).
 
-## Old keys (current `usajobs_config.json`)
+## Old keys (original `usajobs_config.json`)
 
-All current keys keep their meaning. Four move, and the old location is still read:
+The original script's keys keep their meaning, but these moved. Credentials in the file are an error since 0.5 ([above](#credentials-environment-or-keychain)). The other three old locations are deprecated: they're still read in 0.5, with a warning that names the new key, and will be removed in 0.6 ([DEPRECATIONS.md](DEPRECATIONS.md)). When both are set, the new location wins.
 
 | Old | New |
 |---|---|
-| `credentials.email` / `api_key` | `USAJOBS_EMAIL` / `USAJOBS_API_KEY` env vars (file still accepted, with a warning) |
+| `credentials.email` / `api_key` | `USAJOBS_EMAIL` / `USAJOBS_API_KEY` env vars or the keychain. A value in the file is an error since 0.5 |
 | `resume_folder` (top level) | `paths.resume_folder` |
 | `user_profile.current_agency` | `profile.current_agency` |
 | `filters.current_agency_terms` | `profile.current_agency_terms` |
 
-`user_profile.home_zip` and `rounded_salary_benchmark` are ignored (unused today). To reproduce the current run exactly, add `excluded_pay_plans = ["EM", "EO", "LL"]` and `near_miss_min_gs_grade = 15`.
+`user_profile.home_zip` and `user_profile.rounded_salary_benchmark` were never used; delete them. To reproduce the original script's run exactly, add `excluded_pay_plans = ["EM", "EO", "LL"]` and `near_miss_min_gs_grade = 15`.

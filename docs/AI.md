@@ -271,7 +271,9 @@ command  = ["my-model-runner", "--json"]
 
 Allow the whole command line, exactly: `export USAJOBS_ALLOW_AI_PROVIDER='my-model-runner --json'`. Allowing `python3 my_model.py` doesn't let another profile run `python3 -c ...`. The answer must contain the JSON object the prompt asks for. Use `fit --preview` to see the prompt.
 
-**Python code.** Set `provider = "my_package.my_module:make_provider"`, where `make_provider(ai_config, env)` returns an object with `complete(system, prompt) -> str`. Allow it with the same path in `USAJOBS_ALLOW_AI_PROVIDER`. See [`fit.py`](../src/usajobs_monitor/fit.py).
+**Python code.** Run it as a program: `command = ["python3", "/path/to/my_provider.py"]`, where the script reads the prompt from standard input and prints the answer, and allow that command line as above.
+
+The older `provider = "my_package.my_module:make_provider"` form, where `make_provider(ai_config, env)` returns an object with `complete(system, prompt) -> str` and the same path is allowed in `USAJOBS_ALLOW_AI_PROVIDER`, still works but is deprecated: `check-config` and each run warn about it, and it will be removed in 0.6 ([DEPRECATIONS.md](DEPRECATIONS.md)). To move a factory over, the script reads standard input, passes it to your provider's `complete` as the prompt (the instructions come first in that text), and prints what it returns.
 
 ---
 

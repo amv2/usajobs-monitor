@@ -1,10 +1,15 @@
-"""Config validation, defaults, old-key compatibility, and credentials from the environment."""
+"""Config validation, defaults, old-key compatibility, deprecation warnings, and credentials
+from the environment."""
 
+import contextlib
+import io
 import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
+from usajobs_monitor import cli
 from usajobs_monitor.config import (
     DEFAULT_SCORING,
     DEFAULT_TEMPORARY_TERMS,
@@ -27,7 +32,7 @@ class ValidationTests(unittest.TestCase):
 
     def test_minimal_config_gets_defaults(self):
         config, warnings = validate_config(MINIMAL)
-        self.assertEqual(warnings, [])
+        self.assertEqual([w.split(":")[0] for w in warnings], ["report.formats"])  # see FormatsDefaultTests
         self.assertEqual(config["search"]["radius_miles"], 25)
         self.assertEqual(config["search"]["search_only_keywords"], [])
         self.assertEqual(config["filters"]["watch_list"], {})
@@ -89,7 +94,7 @@ class ValidationTests(unittest.TestCase):
     def test_blank_report_title_uses_the_default(self):
         for blank in ("", "   ", None):
             with self.subTest(title=blank):
-                config, warnings = validate_config({**MINIMAL, "report": {"title": blank}})
+                config, warnings = validate_config({**MINIMAL, "report": {"title": blank, "formats": ["html"]}})
                 self.assertEqual((config["report"]["title"], warnings), ("USAJOBS Job Monitor", []))
         config, _ = validate_config({**MINIMAL, "report": {"title": " Budget jobs "}})
         self.assertEqual(config["report"]["title"], " Budget jobs ")
@@ -107,11 +112,33 @@ class ValidationTests(unittest.TestCase):
                             "interchange_agency": "Example Agency", "additional_hiring_paths": []},
         }
         config, warnings = validate_config(raw)
-        self.assertEqual(warnings, [])
         self.assertEqual(config["paths"]["resume_folder"], "/tmp/resumes")
         self.assertEqual(config["profile"], {"current_agency": "Example Agency", "current_agency_terms": ["EXA"]})
         self.assertNotIn("current_agency_terms", config["filters"])
         self.assertEqual(config["filters"]["temporary_terms"], [" nte "])
+        # Each old key still works, with a deprecation warning naming its new home and the removal release.
+        removal = ". Old keys are deprecated and will be removed in 0.6"
+        self.assertEqual([w for w in warnings if not w.startswith("report.formats:")], [
+            "resume_folder: old key; use paths.resume_folder instead" + removal,
+            "user_profile.home_zip: old key; it was never used, so remove it" + removal,
+            "user_profile.current_agency: old key; use profile.current_agency instead" + removal,
+            "user_profile.rounded_salary_benchmark: old key; it was never used, so remove it" + removal,
+            "filters.current_agency_terms: old key; use profile.current_agency_terms instead" + removal,
+        ])
+
+    def test_new_keys_win_over_old_ones_and_warn_only_for_old_ones(self):
+        raw = {**MINIMAL, "report": {"formats": ["html"]}, "paths": {"resume_folder": "new"},
+               "profile": {"current_agency": "New Agency"}, "resume_folder": "old",
+               "user_profile": {"current_agency": "Old Agency"}}
+        config, warnings = validate_config(raw)
+        self.assertEqual((config["paths"]["resume_folder"], config["profile"]["current_agency"]), ("new", "New Agency"))
+        self.assertEqual([w.split(":")[0] for w in warnings], ["resume_folder", "user_profile.current_agency"])
+        _, warnings = validate_config({**MINIMAL, "report": {"formats": ["html"]}, "user_profile": {}})
+        self.assertEqual(warnings, ["user_profile: old key; use profile instead. Old keys are deprecated and will be "
+                                    "removed in 0.6"])
+        # The same config without the old keys gets no warnings.
+        _, warnings = validate_config({k: v for k, v in raw.items() if k not in ("resume_folder", "user_profile")})
+        self.assertEqual(warnings, [])
 
     def test_shipped_examples_validate(self):
         for path in [ROOT / "examples" / "usajobs-monitor.example.toml", ROOT / "profiles" / "financial-management-dc.toml"]:
@@ -155,22 +182,65 @@ class SettingsTests(unittest.TestCase):
 
 
 class CredentialTests(unittest.TestCase):
-    def test_environment_wins_over_file(self):
-        config = {"credentials": {"email": "file@example.com", "api_key": "file-key"}}
-        warnings = resolve_credentials(config, {"USAJOBS_EMAIL": "env@example.com", "USAJOBS_API_KEY": KEY})
-        self.assertEqual(config["credentials"], {"email": "env@example.com", "api_key": KEY})
-        self.assertTrue(any("found in the config file" in w for w in warnings))
+    ENV = {"USAJOBS_EMAIL": "env@example.com", "USAJOBS_API_KEY": KEY}
 
-    def test_file_credentials_still_work_with_warning(self):
-        config = {"credentials": {"email": "file@example.com", "api_key": KEY}}
-        warnings = resolve_credentials(config, {})
-        self.assertEqual(config["credentials"]["api_key"], KEY)
-        self.assertEqual(len(warnings), 1)
-        self.assertNotIn(KEY, warnings[0])
+    def test_credentials_in_the_file_are_an_error(self):
+        raw = {**MINIMAL, "credentials": {"email": "file@example.com", "api_key": KEY}}
+        with self.assertRaises(ConfigError) as caught:
+            validate_config(raw)
+        self.assertEqual(caught.exception.errors, [
+            "credentials.email: read only from environment variables or the keychain since 0.5; remove it from the "
+            "file and set USAJOBS_EMAIL, or save it in the keychain with: usajobs-monitor credentials set USAJOBS_EMAIL",
+            "credentials.api_key: read only from environment variables or the keychain since 0.5; remove it from the "
+            "file and set USAJOBS_API_KEY, or save it in the keychain with: usajobs-monitor credentials set "
+            "USAJOBS_API_KEY",
+        ])
+        self.assertNotIn(KEY, str(caught.exception))
+        self.assertNotIn("file@example.com", str(caught.exception))
+        # The environment doesn't make it acceptable, and resolve_credentials refuses it on its own too.
+        with tempfile.TemporaryDirectory() as folder, self.assertRaises(ConfigError):
+            load_settings(Path(folder) / "p.json", self.ENV, raw=raw)
+        with self.assertRaises(ConfigError):
+            resolve_credentials({"credentials": {"api_key": KEY}}, self.ENV)
 
-    def test_environment_only_has_no_warning(self):
+    def test_same_keys_as_the_old_warning(self):
+        # Only a real email or api_key value counts. Placeholders and blanks (the original
+        # template) and any other key in the block load as before.
+        for credentials, failing in [({"api_key": KEY}, ["credentials.api_key"]),
+                                     ({"email": "file@example.com", "api_key": " "}, ["credentials.email"]),
+                                     ({"email": "PUT_YOUR_EMAIL_HERE", "api_key": "PUT_YOUR_USAJOBS_API_KEY_HERE"}, []),
+                                     ({"email": "", "note": "kept elsewhere"}, []), ({}, [])]:
+            with self.subTest(credentials=credentials):
+                raw = {**MINIMAL, "report": {"formats": ["html"]}, "credentials": credentials}
+                if failing:
+                    with self.assertRaises(ConfigError) as caught:
+                        validate_config(raw)
+                    self.assertEqual([e.split(":")[0] for e in caught.exception.errors], failing)
+                else:
+                    self.assertEqual(validate_config(raw)[1], [])
+        with self.assertRaises(ConfigError) as caught:
+            validate_config({**MINIMAL, "credentials": "secret"})
+        self.assertEqual(caught.exception.errors, ["credentials: expected a table/object"])
+
+    def test_check_config_names_the_alternatives_without_the_value(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "p.toml"
+            path.write_text('[credentials]\nemail = "PUT_YOUR_EMAIL_HERE"\napi_key = "' + KEY + '"\n\n[search]\n'
+                            'locations = ["Arlington, Virginia"]\ntarget_role_keywords = ["budget"]\n')
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.dict("os.environ", {**self.ENV, "USAJOBS_KEYRING": "0"}), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = cli.main(["check-config", "--config", str(path)])
+        self.assertEqual(code, 2)
+        self.assertIn("credentials.api_key: read only from environment variables or the keychain", err.getvalue())
+        self.assertIn("usajobs-monitor credentials set USAJOBS_API_KEY", err.getvalue())
+        self.assertNotIn("credentials.email", err.getvalue())
+        self.assertNotIn(KEY, out.getvalue() + err.getvalue())
+
+    def test_environment_only(self):
         config = {}
-        self.assertEqual(resolve_credentials(config, {"USAJOBS_EMAIL": "e@example.com", "USAJOBS_API_KEY": KEY}), [])
+        resolve_credentials(config, self.ENV)
+        self.assertEqual(config["credentials"], {"email": "env@example.com", "api_key": KEY})
 
     def test_missing_or_placeholder_credentials_fail_without_values(self):
         config = {"credentials": {"email": "PUT_YOUR_EMAIL_HERE", "api_key": ""}}
@@ -180,6 +250,37 @@ class CredentialTests(unittest.TestCase):
             "credentials.email: missing; set the USAJOBS_EMAIL environment variable",
             "credentials.api_key: missing; set the USAJOBS_API_KEY environment variable",
         ])
+
+
+class FormatsDefaultTests(unittest.TestCase):
+    """report.formats keeps defaulting to docx and xlsx, with a warning, until 0.6."""
+
+    WARNING = ('report.formats: not set, so docx and xlsx are used for now. Set it explicitly: ["docx", "xlsx"] '
+               'keeps these reports; the default changes to ["html", "csv"] in 0.6')
+
+    def test_missing_formats_warn_and_keep_the_old_default(self):
+        for report in (None, {}, {"title": "Jobs"}, {"formats": None}):
+            with self.subTest(report=report):
+                config, warnings = validate_config({**MINIMAL, "report": report})
+                self.assertEqual(config["report"]["formats"], ["docx", "xlsx"])
+                self.assertEqual(warnings, [self.WARNING])
+
+    def test_formats_set_explicitly_do_not_warn(self):
+        for formats in (["docx", "xlsx"], ["html", "csv"], ["csv"]):
+            with self.subTest(formats=formats):
+                config, warnings = validate_config({**MINIMAL, "report": {"formats": formats}})
+                self.assertEqual((config["report"]["formats"], warnings), (formats, []))
+
+    def test_check_config_prints_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "p.json"
+            path.write_text(json.dumps(MINIMAL))
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.dict("os.environ", {"USAJOBS_KEYRING": "0"}), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = cli.main(["check-config", "--config", str(path)])
+        self.assertEqual(code, 0)
+        self.assertIn("warning: " + self.WARNING, err.getvalue())
 
 
 if __name__ == "__main__":

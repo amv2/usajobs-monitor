@@ -18,8 +18,10 @@ Providers are swappable (``ai.provider``):
   ``AI_PRESETS`` in config.py). They use that tool's own sign-in.
 * ``"command"``: any local program (``ai.command``), for example a local model
   runner. The prompt goes to its standard input and it prints the answer.
-* ``"package.module:factory"``: your own Python provider. ``factory(ai_config,
-  env)`` returns an object with ``complete(system, prompt) -> str``.
+* ``"package.module:factory"`` (deprecated, removed in 0.6; use ``"command"``
+  instead): your own Python provider. ``factory(ai_config, env)`` returns an
+  object with ``complete(system, prompt) -> str``. ``check-config`` and every
+  run warn when a profile uses one.
 
 All but ``anthropic`` and ``openai`` run code on this computer, so a profile
 alone can't turn them on: ``USAJOBS_ALLOW_AI_PROVIDER`` in the environment must

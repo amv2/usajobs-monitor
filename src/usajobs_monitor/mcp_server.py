@@ -25,20 +25,16 @@ INSTRUCTIONS = (
 
 
 def _server_classes():
-    try:  # mcp 2.x
+    """The server classes from mcp 2 or later (the ``mcp`` extra). mcp 1.x is not
+    supported since 0.5: its import paths differ."""
+    try:
         from mcp.server.mcpserver import MCPServer
         from mcp.server.mcpserver.exceptions import ToolError
         from mcp_types import ToolAnnotations
-        return MCPServer, ToolError, ToolAnnotations
     except ImportError:
-        pass
-    try:  # mcp 1.x
-        from mcp.server.fastmcp import FastMCP
-        from mcp.server.fastmcp.exceptions import ToolError
-        from mcp.types import ToolAnnotations
-        return FastMCP, ToolError, ToolAnnotations
-    except ImportError:
-        raise RuntimeError('the MCP server needs the mcp extra: pip install "usajobs-monitor[mcp]"') from None
+        raise RuntimeError('the MCP server needs the mcp extra, with mcp 2 or later: '
+                           'pip install --upgrade "usajobs-monitor[mcp]"') from None
+    return MCPServer, ToolError, ToolAnnotations
 
 
 def settings_loader(config: Path) -> Callable[[str], Settings]:
