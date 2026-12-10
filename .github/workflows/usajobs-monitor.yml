@@ -36,14 +36,28 @@ jobs:
       STATE_DIR: .usajobs-state
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
 
+      # Optional extras from a repository variable named USAJOBS_EXTRAS, for
+      # example "ai" for AI fit notes. Empty installs the core only.
       - name: Install usajobs-monitor
-        run: pip install .
+        env:
+          EXTRAS: ${{ vars.USAJOBS_EXTRAS }}
+        run: |
+          extras=$(printf '%s' "$EXTRAS" | tr -d '[:space:]')
+          case "$extras" in
+            "") pip install . ;;
+            *[!A-Za-z0-9,_-]*)
+              echo "::error::USAJOBS_EXTRAS must be extra names separated by commas, such as ai."
+              exit 1 ;;
+            *) pip install ".[$extras]" ;;
+          esac
 
       - name: Find the config and reports folder
         id: paths
@@ -62,17 +76,17 @@ jobs:
           )
           echo "reports=$reports" >> "$GITHUB_OUTPUT"
 
-      # Job history (NEW / dropped flags) lives in the Actions cache between runs.
-      # Caches are immutable, so each run saves a new one and the next run
-      # restores the most recent.
-      - name: Restore job history
+      # Job history (NEW / dropped flags) and the AI fit-note cache live in the
+      # Actions cache between runs. Caches are immutable, so each run saves a
+      # new one and the next run restores the most recent.
+      - name: Restore job history and fit notes
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.STATE_DIR }}
           key: usajobs-history-${{ github.run_id }}
           restore-keys: usajobs-history-
 
-      - name: Put history in the reports folder
+      - name: Put history and fit notes in the reports folder
         env:
           REPORTS: ${{ steps.paths.outputs.reports }}
         run: |
@@ -82,6 +96,10 @@ jobs:
             echo "Restored job history from an earlier run."
           else
             echo "No earlier job history: this run is a baseline, so nothing is flagged NEW until the next run."
+          fi
+          if [ -f "$STATE_DIR/usajobs_fit_notes_cache.json" ]; then
+            cp "$STATE_DIR/usajobs_fit_notes_cache.json" "$REPORTS/"
+            echo "Restored AI fit notes from an earlier run, so postings already rated aren't sent again."
           fi
 
       - name: Search and deliver
@@ -99,6 +117,16 @@ jobs:
           USAJOBS_NTFY_TOKEN: ${{ secrets.USAJOBS_NTFY_TOKEN }}
           USAJOBS_WEBHOOK_URL: ${{ secrets.USAJOBS_WEBHOOK_URL }}
           USAJOBS_WEBHOOK_SECRET: ${{ secrets.USAJOBS_WEBHOOK_SECRET }}
+          # Optional: the API key for AI fit notes with ai.provider "anthropic" or "openai".
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+          TOGETHER_API_KEY: ${{ secrets.TOGETHER_API_KEY }}
         run: |
           usajobs-monitor check-config --config "$CONFIG"
           case "$MODE" in
@@ -108,19 +136,23 @@ jobs:
             *) echo "::error::Unknown mode $MODE"; exit 2 ;;
           esac
 
-      - name: Keep job history for the next run
+      - name: Keep job history and fit notes for the next run
         if: always() && steps.paths.outputs.reports != ''
         id: history
         env:
           REPORTS: ${{ steps.paths.outputs.reports }}
         run: |
-          if [ -f "$REPORTS/usajobs_job_history.json" ]; then
-            mkdir -p "$STATE_DIR"
-            cp "$REPORTS/usajobs_job_history.json" "$STATE_DIR/"
-            echo "found=true" >> "$GITHUB_OUTPUT"
-          fi
+          found=false
+          for name in usajobs_job_history.json usajobs_fit_notes_cache.json; do
+            if [ -f "$REPORTS/$name" ]; then
+              mkdir -p "$STATE_DIR"
+              cp "$REPORTS/$name" "$STATE_DIR/"
+              found=true
+            fi
+          done
+          echo "found=$found" >> "$GITHUB_OUTPUT"
 
-      - name: Save job history
+      - name: Save job history and fit notes
         if: always() && steps.history.outputs.found == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

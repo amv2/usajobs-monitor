@@ -2,7 +2,7 @@
 
 A scheduled job search for [USAJOBS](https://www.usajobs.gov) that does the filtering a keyword search can't. You describe the jobs you want and the hiring paths you qualify for in one config file, and each run gives you a short list of postings worth reading, a watch list, and the near misses, with a reason for every job it set aside.
 
-> **Status:** early, but complete for everyday use. Search, filtering, tracking, reports, delivery (email, Discord, Slack, ntfy), GitHub Actions and Docker are in. An optional AI add-on rates your resume against each job and lists stronger fits first. See [Roadmap](#roadmap).
+> **Status:** early, but complete for everyday use. Search, filtering, tracking, reports, delivery (email, Discord, Slack, ntfy), GitHub Actions and Docker are in. An optional AI add-on rates your resume against each job and lists stronger fits first. See [Release history](#release-history).
 
 ## What a report looks like
 
@@ -26,7 +26,7 @@ usajobs-monitor check-config --profile me              # confirm credentials and
 usajobs-monitor run --preview-delivery --profile me    # search now; alerts are written, not sent
 ```
 
-Open `usajobs_digest.html` in `me/reports` inside your [profiles folder](https://github.com/amv2/usajobs-monitor/blob/main/docs/PROFILES.md#several-profiles). Then read the near misses: each one says which single check it failed, which is the fastest way to tune your profile. To run it automatically, see [step 7](#7-run-it-on-a-schedule). The numbered sections below cover each step in detail.
+Open `usajobs_digest.html` in `me/reports` inside your [profiles folder](https://github.com/amv2/usajobs-monitor/blob/main/docs/PROFILES.md#several-profiles). Then read the near misses: each one names the checks it failed, which is the fastest way to tune your profile. To run it automatically, see [step 7](#7-run-it-on-a-schedule). The numbered sections below cover each step in detail.
 
 ## What it does
 
@@ -41,8 +41,8 @@ Open `usajobs_digest.html` in `me/reports` inside your [profiles folder](https:/
 - **Sorts results into tiers:**
   - **Matches** pass every check.
   - **Watch list** jobs fail only on posted salary, at a grade you've chosen to keep an eye on.
-  - **Near misses** fail exactly one check, shown as "Only failed check: …". Hard-no failures (wrong occupation, executive role, another agency's internal posting) never appear here.
-- **Remembers between runs.** Each job is flagged **NEW** the first time it appears and **CLOSING SOON** when three days or less remain, and jobs that disappeared are noted. A job posted twice under two control numbers, or re-posted later, is marked with the other posting's number and your decision on it. You can record a decision (applied, not interested, watching) so a job stops nagging you, and each run lists your applications in progress with how long they've waited.
+  - **Near misses** fail only on pay, hiring path or a temporary appointment. A job that fails one check is shown as "Only failed check: …"; one that fails several ("2 failed checks: …") is shown only when its relevance score is 5 or more. The closest calls come first (fewest failed checks, then highest score), up to 15. Hard-no failures (wrong occupation, executive role, another agency's internal posting) never appear here.
+- **Remembers between runs.** Each job is flagged **NEW** the first time it appears and **CLOSING SOON** when it closes within [`report.closing_soon_days`](https://github.com/amv2/usajobs-monitor/blob/main/docs/CONFIG_REFERENCE.md#report-and-scoring) days (3 by default), and jobs that disappeared are noted. A job posted twice under two control numbers, or re-posted later, is marked with the other posting's number and your decision on it. You can record a decision (applied, not interested, watching) so a job stops nagging you, and each run lists your applications in progress with how long they've waited.
 - **Runs safely on a schedule.** Each run works in its own folder and publishes reports only after they pass validation. A lock stops two runs from overlapping, and a failed run never overwrites the last good report or puts raw errors in anything that gets sent to you.
 - **Delivers results where you'll see them.** Email through any SMTP server with the reports attached, a short digest to Discord, Slack or ntfy, or the results as JSON to a webhook for n8n, Zapier, Home Assistant or your own script. A retry never sends the same run twice.
 - **Optional AI help, off by default.** Each run can add short notes comparing your resume with each match (a fit level, gaps, resume wording to fix) and list stronger fits first without hiding any job, using a subscription you already have through the Claude Code, Codex or Gemini command-line tools, a local model with Ollama, or an API key. [docs/AI.md](https://github.com/amv2/usajobs-monitor/blob/main/docs/AI.md) compares the options. With the `mcp` extra, an AI assistant such as Claude Desktop can search and screen postings through your profile. Nothing in the core needs either one, and your resume is sent only when you turn that on.
@@ -427,7 +427,7 @@ No computer to leave on? GitHub can run the monitor on its own servers. The repo
 
    Uploading them with **Add file → Upload files** on GitHub works too. To keep the profile somewhere else in the repository, set a repository variable named `USAJOBS_CONFIG` to its path.
 
-3. **Add your secrets** under **Settings → Secrets and variables → Actions → New repository secret**. `USAJOBS_EMAIL` and `USAJOBS_API_KEY` are required; add the delivery secrets for the channels in your profile, with the same names as in [step 6](#6-get-results-delivered): `USAJOBS_SMTP_PASSWORD`, `USAJOBS_SMTP_USERNAME`, `USAJOBS_EMAIL_FROM`, `USAJOBS_EMAIL_TO`, `USAJOBS_DISCORD_WEBHOOK_URL`, `USAJOBS_SLACK_WEBHOOK_URL`, `USAJOBS_NTFY_TOPIC`, `USAJOBS_NTFY_TOKEN`, `USAJOBS_WEBHOOK_URL` and `USAJOBS_WEBHOOK_SECRET`. Secrets never appear in logs. The workflow passes only these names, so leave `password_env` and the other `*_env` settings at their defaults.
+3. **Add your secrets** under **Settings → Secrets and variables → Actions → New repository secret**. `USAJOBS_EMAIL` and `USAJOBS_API_KEY` are required; add the delivery secrets for the channels in your profile, with the same names as in [step 6](#6-get-results-delivered): `USAJOBS_SMTP_PASSWORD`, `USAJOBS_SMTP_USERNAME`, `USAJOBS_EMAIL_FROM`, `USAJOBS_EMAIL_TO`, `USAJOBS_DISCORD_WEBHOOK_URL`, `USAJOBS_SLACK_WEBHOOK_URL`, `USAJOBS_NTFY_TOPIC`, `USAJOBS_NTFY_TOKEN`, `USAJOBS_WEBHOOK_URL` and `USAJOBS_WEBHOOK_SECRET`. For AI fit notes, add your provider's API key too (see **AI fit notes** below). Secrets never appear in logs. The workflow passes only these names, so leave `password_env`, `api_key_env` and the other `*_env` settings at their defaults.
 
 4. **Try it.** Open the **Actions** tab, enable workflows if GitHub asks, pick **usajobs-monitor**, choose **Run workflow** and set mode to `preview`. That searches and writes the messages as files without sending anything. Download the run's `usajobs-reports-…` artifact to see the reports and the `delivery-preview` folder. Then run it again with mode `send`.
 
@@ -435,6 +435,7 @@ After that it runs on its own. Good to know:
 
 - **Schedule.** The default is 12:00 UTC on Monday, Wednesday and Friday, which is 7 AM Eastern in winter and 8 AM in summer. GitHub schedules are always in UTC; change the `cron:` line in the workflow file to pick other days or times. Scheduled runs can start several minutes late, and GitHub runs schedules only from the default branch.
 - **Seen jobs are kept in the Actions cache.** Each run restores the previous run's job history, so NEW and dropped flags work as they do on your own computer, and saves the updated history for the next run. GitHub deletes a cache nobody has used for 7 days, so after a longer gap the next run starts a new baseline: the report says there's no earlier history, and nothing is flagged NEW until the run after it. Nothing is committed back to your repository.
+- **AI fit notes.** The workflow can write them with the `anthropic` provider, or `openai` with an online service; the other providers need your own computer. Set up `[ai]` in your profile as in [step 8](#8-optional-ai-fit-notes-and-an-mcp-server) and commit your resume under `search/` (the `.gitignore` excludes `resume.*`, so use `git add -f`). Then add a repository variable named `USAJOBS_EXTRAS` set to `ai`, which installs the Claude API client and PDF resume reading (it takes any extras, comma-separated), and a secret with your key: `ANTHROPIC_API_KEY`, or for `openai` the key variable [docs/AI.md](https://github.com/amv2/usajobs-monitor/blob/main/docs/AI.md) lists for your service, such as `OPENAI_API_KEY` or `GEMINI_API_KEY`. Notes are kept in the Actions cache with the job history, so each run sends only postings it hasn't rated yet; after a gap of more than 7 days they're written again.
 - **Reports are kept as run artifacts** for 30 days. Set a repository variable `USAJOBS_REPORT_DAYS` to change that (GitHub's limit is 90 days for private repositories).
 - **Decisions.** Edit `search/job_decisions.csv` in the repository (GitHub's web editor is fine) and the next run picks it up.
 - **Saved announcements** go to `search/announcements` on the runner, which isn't kept after the run. To keep copies, mark applications with `decide` on your own computer, or set `report.save_announcements = false` in the workflow's profile so runs don't look postings up for nothing.
@@ -481,7 +482,7 @@ fit_notes   = true          # add notes to every run
 # rank     = true                        # list stronger fits first (nothing is hidden)
 # lists    = ["matches", "watch_list"]   # also "near_misses"
 # max_jobs = 10                          # at most this many postings per run
-# model    = "opus"                      # optional; ollama needs one
+# model    = "opus"                      # optional; ollama and openai need one
 ```
 
 Every provider except `anthropic` and `openai` runs a program on your computer, so you also allow it once outside the profile: `export USAJOBS_ALLOW_AI_PROVIDER=claude-cli` (put it in `~/.usajobs_env` for scheduled runs). With `anthropic` or `openai`, store your key instead: `usajobs-monitor credentials set ANTHROPIC_API_KEY` (or `OPENAI_API_KEY`, `GEMINI_API_KEY`, ...).
@@ -606,28 +607,32 @@ Good habits:
 8. Deliver to each configured channel after checking the reports still match the manifest's hashes, and record each channel's result in the run folder.
 9. With `report.keep_runs` set, delete the oldest run folders beyond it, keeping any whose delivery is pending or failed.
 
-## Roadmap
+## Release history
 
-| Phase | Scope | State |
-|---|---|---|
-| 1 | Package layout, structured reason codes, config validation, generic profiles, tests, cross-platform lock | Done |
-| 2 | Grade-based targeting with OPM locality pay tables | Done |
-| 3 | SMTP email, Discord/Slack/ntfy delivery with a send ledger | Done |
-| 3b | GitHub Actions workflow, optional OS keychain secrets via `keyring` | Done |
-| 4 | `init` wizard, applicant-type presets, multiple profiles, `decide` command, HTML/CSV outputs | Done |
-| 5 | Optional AI add-on: résumé fit notes and an MCP server. The core never requires AI. | Done |
-| 6 | Docker image and compose example with a built-in scheduler | Done |
-| 7 | AI fit ranking (strong, possible, stretch, unlikely) with an "AI gaps" line, several resume versions with the best one named per job, resume-first prompt caching, and ready-made providers for the Claude Code, Codex and Gemini CLIs and Ollama ([docs/AI.md](https://github.com/amv2/usajobs-monitor/blob/main/docs/AI.md)) | Done (v0.2.0) |
-| 8 | Closing-soon alerts with a configurable window, application tracking (interview, offer, rejected, withdrawn, application dates, days waiting), shorter per-job fit lines in email, and installing from PyPI with `pipx` | Done (v0.3.0) |
-| 9 | Runs survive a single failed search (marked incomplete, failed searches named, nothing reported dropped), a security policy with private vulnerability reporting, and weekly CI with a dependency audit | Done (v0.3.1) |
-| 10 | A built-in provider for OpenAI-compatible APIs (OpenAI, Gemini, OpenRouter, LM Studio and others) and an option to send each posting only the resume version that fits it (`resume_choice = "match"`) | Done (v0.4.0) |
-| 11 | A `cancelled` status for postings the agency cancels after you apply (hidden like `withdrawn`, applied date kept), and titles with `&` saved and shown correctly | Done (v0.4.1) |
-| 12 | `mismatch_terms` accept `*` and ignore spacing like the other term lists, search results are de-duplicated by control number, a blank report title uses the default, and an internal clean-up that removes unused code without changing any report | Done (v0.4.2) |
-| 13 | The `claude-cli` provider says when the Claude Code CLI is signed out (or its sign-in expired), names `claude auth login`, and stops after the first posting instead of trying each one | Done (v0.4.3) |
-| 14 | Every run lists your applications in progress (date applied, days waiting, last update, a 30-day no-update mark) in delivered messages and the HTML and Word reports, even after a posting closes, with an Applications sheet in the Excel tracker (`report.applications`) | Done (v0.4.4) |
-| 15 | A fit note whose answer can't be read is asked for once more, and the unreadable answer is kept in the run folder (`usajobs_fit_raw_<control number>.txt`, never sent) so the cause can be found | Done (v0.4.5) |
+Each release's notes are on the [releases page](https://github.com/amv2/usajobs-monitor/releases).
 
-Phases 1 to 6 shipped in v0.1.0. Ideas and suggestions are welcome as issues.
+| Release | Highlights |
+|---|---|
+| [v0.1.0](https://github.com/amv2/usajobs-monitor/releases/tag/v0.1.0) | Package layout, structured reason codes, config validation, generic profiles, tests, cross-platform lock. Grade-based targeting with OPM locality pay tables. SMTP email, Discord/Slack/ntfy delivery with a send ledger. GitHub Actions workflow, optional OS keychain secrets via `keyring`. `init` wizard, applicant-type presets, multiple profiles, `decide` command, HTML/CSV outputs. Optional AI add-on: résumé fit notes and an MCP server. The core never requires AI. |
+| [v0.2.0](https://github.com/amv2/usajobs-monitor/releases/tag/v0.2.0) | Docker image and compose example with a built-in scheduler. AI fit ranking (strong, possible, stretch, unlikely) with an "AI gaps" line, several resume versions with the best one named per job, resume-first prompt caching, and ready-made providers for the Claude Code, Codex and Gemini CLIs and Ollama ([docs/AI.md](https://github.com/amv2/usajobs-monitor/blob/main/docs/AI.md)) |
+| [v0.3.0](https://github.com/amv2/usajobs-monitor/releases/tag/v0.3.0) | Closing-soon alerts with a configurable window, application tracking (interview, offer, rejected, withdrawn, application dates, days waiting), shorter per-job fit lines in email, and installing from PyPI with `pipx` |
+| [v0.3.1](https://github.com/amv2/usajobs-monitor/releases/tag/v0.3.1) | Runs survive a single failed search (marked incomplete, failed searches named, nothing reported dropped), a security policy with private vulnerability reporting, and weekly CI with a dependency audit |
+| [v0.3.2](https://github.com/amv2/usajobs-monitor/releases/tag/v0.3.2) | Looking up one posting by control number (`fit` and the MCP `screen_eligibility` and `explain_match` tools) finds that exact posting, not an unrelated one or none |
+| [v0.4.0](https://github.com/amv2/usajobs-monitor/releases/tag/v0.4.0) | A built-in provider for OpenAI-compatible APIs (OpenAI, Gemini, OpenRouter, LM Studio and others) and an option to send each posting only the resume version that fits it (`resume_choice = "match"`) |
+| [v0.4.1](https://github.com/amv2/usajobs-monitor/releases/tag/v0.4.1) | A `cancelled` status for postings the agency cancels after you apply (hidden like `withdrawn`, applied date kept), and titles with `&` saved and shown correctly |
+| [v0.4.2](https://github.com/amv2/usajobs-monitor/releases/tag/v0.4.2) | `mismatch_terms` accept `*` and ignore spacing like the other term lists, search results are de-duplicated by control number, a blank report title uses the default, and an internal clean-up that removes unused code without changing any report |
+| [v0.4.3](https://github.com/amv2/usajobs-monitor/releases/tag/v0.4.3) | The `claude-cli` provider says when the Claude Code CLI is signed out (or its sign-in expired), names `claude auth login`, and stops after the first posting instead of trying each one |
+| [v0.4.4](https://github.com/amv2/usajobs-monitor/releases/tag/v0.4.4) | Every run lists your applications in progress (date applied, days waiting, last update, a 30-day no-update mark) in delivered messages and the HTML and Word reports, even after a posting closes, with an Applications sheet in the Excel tracker (`report.applications`) |
+| [v0.4.5](https://github.com/amv2/usajobs-monitor/releases/tag/v0.4.5) | A fit note whose answer can't be read is asked for once more, and the unreadable answer is kept in the run folder (`usajobs_fit_raw_<control number>.txt`, never sent) so the cause can be found |
+
+### Possible next
+
+Ideas, not promises:
+
+- Each year's GS pay tables, once OPM publishes them.
+- Fixes and small improvements that come out of issues and real runs.
+
+Suggestions are welcome as [issues](https://github.com/amv2/usajobs-monitor/issues).
 
 ## Contributing
 
