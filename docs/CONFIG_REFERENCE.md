@@ -62,10 +62,38 @@ Relative paths resolve against the config file's folder, not the current directo
 | `role_title_terms` | `[]` | Words in the title that mark a relevant role. Strongest signal. |
 | `target_job_series` | `[]` | Occupational series (4 digits, as strings) that mark a relevant role. |
 | `target_agencies` | `[]` | Agencies to rank higher. Not a filter, and not a role signal on its own. |
+| `search_by_series` | `false` | Also search by the `target_job_series` codes, with no keyword. See [Searching by job series and agency](#searching-by-job-series-and-agency). |
+| `search_by_agency` | `false` | Also search by the `target_agency_codes`, with no keyword. Same section. |
+| `target_agency_codes` | `[]` | USAJOBS organization codes for `search_by_agency`, not names. They only widen the search; ranking still comes from `target_agencies`. |
 
 Keywords, title terms and the exclusion phrases in `[filters]` match whole words, ignoring case and spacing: `finance` matches "Finance Officer" but not "Refinance", and a plural *s* is fine. End a term with `*` to match any ending (`financ*` matches finance and financial).
 
 A posting with no title term, no target series and no target keyword fails with "no target role signal" (hard no).
+
+### Searching by job series and agency
+
+Keyword searches only fetch postings whose text contains one of your keywords. A posting in one of your `target_job_series`, or at an agency you target, whose text misses every keyword is never fetched, so its series or agency never gets the chance to count. `search_by_series` and `search_by_agency` add searches by code to close that gap. Both are off by default.
+
+- **What they send.** Each runs in every location (and as a remote-only search with `include_remote_jobs`), with the same radius, `date_posted_days`, `salary_query_floor` and paging as the keyword searches, but no keyword. All the codes of one kind go in one request, separated by semicolons (`JobCategoryCode=0501;0560`), so each kind adds one search per location however many codes you list: with 3 locations and both on, a run makes 6 more searches, plus any extra result pages. `check-config` shows the count.
+- **What happens to the results.** They join the keyword results, duplicates are removed by control number, and every posting goes through the same filters. A posting still needs a role signal (a title term, a target series or a keyword). A series search's postings carry the series signal; an agency search's postings are kept only when they have one of those, and other occupations at that agency are a hard no.
+- **Agency codes.** `target_agencies` holds names matched against a posting's text, and the API can't search by name, so `search_by_agency` uses `target_agency_codes` instead. To find a code, open <https://data.usajobs.gov/api/codelist/agencysubelements> in a browser (no API key needed), search the page for the agency's name (`Value`) and copy its `Code`. Department codes are two letters; their agencies' codes are longer and start with the same two. If a department's code finds fewer postings than you expect, list its agencies' codes instead. Codes don't change the score: keep the names in `target_agencies` for that.
+
+Each run's `usajobs_last_run.json` records what they added under `extra_searches`, so you can judge them on your own searches before leaving them on:
+
+| Key | Meaning |
+|---|---|
+| `series`, `agency` | Postings the job series or agency searches returned, including ones the keyword searches also found. A kind that is off, or has no codes, is left out. |
+| `new_unique` | Postings no keyword search returned: what these searches added, each counted once. |
+| `new_on_lists` | Where those new postings landed after the filters: `matches`, `watch_list` and `near_misses`. The rest were excluded, or hidden by your decisions. |
+| `requests` | API requests these searches made, result pages included. `usajobs_searches` counts them too. |
+
+With both off there is no `extra_searches`. `search` prints the same counts in one line, and `run` prints it on standard error after its JSON:
+
+```text
+Extra searches: postings found 87 by job series, 41 by agency; 12 not found by any keyword search (1 match, 0 on the watch list, 2 near misses); 6 requests.
+```
+
+A failed one is named like the others in the run's incomplete-run note, for example `'job series 0501, 0560' (Arlington, Virginia)`. The MCP `search_jobs` tool runs them only for the profile's own searches, not for a keyword you give it.
 
 ## `[target]`
 

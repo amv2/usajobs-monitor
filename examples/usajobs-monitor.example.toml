@@ -45,6 +45,14 @@ target_job_series = ["0501", "0560", "0343"]
 # Postings from these agencies rank higher. They are not a filter.
 target_agencies = ["Department of the Treasury", "Securities and Exchange Commission", "SEC"]
 
+# Optional, off by default: also search by series code and by agency code, with no
+# keyword, so postings whose text misses every keyword are still fetched. Each adds
+# one search per location. Agency searches need USAJOBS organization codes, not the
+# names above: https://data.usajobs.gov/api/codelist/agencysubelements lists them.
+# search_by_series    = true    # searches target_job_series
+# search_by_agency    = true    # searches target_agency_codes
+# target_agency_codes = []      # the Code of each agency in that list
+
 # Pay: name the GS grade you want and your OPM locality pay area. The dollar
 # floors are computed from OPM's pay table for that area (bundled with the tool).
 # Run `usajobs-monitor pay-table` to list areas and `check-config` to see the floors.

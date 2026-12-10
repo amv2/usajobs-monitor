@@ -52,6 +52,7 @@ How the main settings work together:
 | `search_only_keywords` | Searched to widen the net, but not counted as relevance, because many phrases show up in application boilerplate. |
 | `role_title_terms`, `target_job_series` | A job needs at least one *target role signal* (a title term, a target series, or a target keyword) or it's a hard no. |
 | `target_agencies` | Ranks those agencies higher. It doesn't filter anything out. |
+| `search_by_series`, `search_by_agency` | Off by default. Also search by your target series and by USAJOBS agency codes (`target_agency_codes`), so a posting whose text misses every keyword is still fetched. Each adds one search per location; see [Searching by job series and agency](CONFIG_REFERENCE.md#searching-by-job-series-and-agency). |
 | `target.grade`, `target.locality` | Sets the pay floors below from OPM's pay table for that grade and area (see [Pay floors from a GS grade](#pay-floors-from-a-gs-grade)). |
 | `salary_upper_must_exceed` | A match's posted top salary must be above this. Set it yourself to override the target. |
 | `watch_list` | Pay plans and grades you still want to see when pay is the only failing check, for example GS/GG-15. |

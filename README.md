@@ -595,7 +595,7 @@ Good habits:
 ## How a run works
 
 1. Load and validate the profile, then read credentials from the environment, falling back to the keychain.
-2. Run each search, paging through every result. Network errors, rate limits (HTTP 429) and server errors are retried with backoff. If a search still fails, the run carries on without it and is marked incomplete: the digest and reports name the failed searches, and nothing is reported as dropped. If more than half of the searches fail, the whole run fails instead.
+2. Run each search (every keyword in every location, plus the optional searches by [job series and agency](https://github.com/amv2/usajobs-monitor/blob/main/docs/CONFIG_REFERENCE.md#searching-by-job-series-and-agency)), paging through every result. Network errors, rate limits (HTTP 429) and server errors are retried with backoff. If a search still fails, the run carries on without it and is marked incomplete: the digest and reports name the failed searches, and nothing is reported as dropped. If more than half of the searches fail, the whole run fails instead.
 3. Remove duplicates across searches by control number.
 4. Review each job: hiring-path eligibility, temporary appointment, executive pay plan or title, occupation fit, excluded series, target role signal, and salary. Each failed check is recorded with a reason.
 5. Sort jobs into matches, watch list and near misses, and score the matches.

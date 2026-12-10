@@ -113,7 +113,8 @@ def run_search(settings: Settings, output_dir: Path, *, today: date | None = Non
     output_dir.mkdir(parents=True, exist_ok=True)
     resumes = resume_pdfs(settings.resume_folder)
     failed_searches: list[str] = []
-    jobs, calls, search_warnings = api.search_all_jobs(config, failures=failed_searches)
+    extra_found: dict[str, Any] = {}
+    jobs, calls, search_warnings = api.search_all_jobs(config, failures=failed_searches, extra=extra_found)
     results = [review_job(job, config) for job in jobs]
     decisions, decision_warnings = load_decisions(settings.decisions_path)
     history, history_state = read_history(settings.history_path)
@@ -200,9 +201,42 @@ def run_search(settings: Settings, output_dir: Path, *, today: date | None = Non
         "resume_count": len(resumes),
         "report_files": files,
     }
+    if extra_found:
+        summary["extra_searches"] = extra_search_counts(extra_found, view)
     _add_report_paths(summary, output_dir)
     (output_dir / SUMMARY).write_text(json.dumps(summary, indent=2, sort_keys=True), encoding="utf-8")
     return summary
+
+
+def extra_search_counts(found: dict[str, Any], view: RunView) -> dict[str, Any]:
+    """What the extra searches by job series and agency added: postings each kind
+    returned, how many of them no keyword search returned (``new_unique``), and
+    where those new ones landed after the usual filters."""
+    new = found["new"]
+
+    def added(results: list) -> int:
+        return sum(api.posting_key(r.job) in new for r in results)
+
+    counts: dict[str, Any] = {kind: len(found[kind]) for kind in api.KIND_LABELS if kind in found}
+    counts.update(new_unique=len(new), requests=found["requests"],
+                  new_on_lists={"matches": added(view.matches), "watch_list": added(view.watch),
+                                "near_misses": added(view.near)})
+    return counts
+
+
+def extra_searches_line(summary: dict[str, Any]) -> str:
+    """One line on what the extra searches added, or "" when they didn't run."""
+    counts = summary.get("extra_searches")
+    if not isinstance(counts, dict):
+        return ""
+    found = [f"{counts[kind]} by {label}" for kind, label in api.KIND_LABELS.items() if kind in counts]
+    lists = counts.get("new_on_lists") or {}
+    landed = (f"{lists.get('matches', 0)} {'match' if lists.get('matches') == 1 else 'matches'}, "
+              f"{lists.get('watch_list', 0)} on the watch list, "
+              f"{lists.get('near_misses', 0)} {'near miss' if lists.get('near_misses') == 1 else 'near misses'}")
+    return (f"Extra searches: postings found {', '.join(found)}; {counts.get('new_unique', 0)} not found by "
+            f"any keyword search ({landed}); {counts.get('requests', 0)} "
+            f"{'request' if counts.get('requests') == 1 else 'requests'}.")
 
 
 def closing_soon_entries(view: RunView) -> list[dict]:

@@ -105,7 +105,7 @@ class OutputTests(unittest.TestCase):
                       message.get_body(preferencelist=("plain",)).get_content())
 
     def test_incomplete_run_is_delivered_and_says_so(self):
-        def search(config, failures=None):
+        def search(config, failures=None, extra=None):
             failures.append("'Budget Analyst' (Remote)")
             return JOBS, 1, []
         patch.object(api, "search_all_jobs", side_effect=search).start()
