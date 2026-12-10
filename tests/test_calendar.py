@@ -255,8 +255,12 @@ class CalendarRunTests(unittest.TestCase):
     def test_a_damaged_calendar_is_refused(self):
         path = self.base / ICS_NAME
         path.write_bytes(b"BEGIN:VCALENDAR\nVERSION:2.0\nEND:VCALENDAR\n")
-        with self.assertRaises(ValueError):
+        with self.assertRaises(runner.RunInvalid) as caught:
             runner.validate_report_file(path)
+        # Like the other report checks (#57), the fixed message is the run's saved failure reason.
+        self.assertEqual(runner.failure_reason(caught.exception, "check"),
+                         {"stage": "check", "category": "report_check",
+                          "detail": "The calendar file is not an iCalendar file."})
 
 
 if __name__ == "__main__":
