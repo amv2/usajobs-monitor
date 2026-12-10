@@ -116,9 +116,9 @@ Every key in this table except `watch_list` under `at_grade` can come from `[tar
 | `mismatch_terms` | `[]` | Whole words in the **title** that mark the wrong occupation (`nurse` also catches `nurses`). Announcement text is ignored, so boilerplate like "from doctors to nurses" does not exclude a budget job. |
 | `mismatch_job_series` | `[]` | Any of these series on the posting excludes it. |
 | `excluded_job_series` | `[]` | Excluded only when **every** series on the posting is in this list, so a posting that also hires under one of your series survives. |
-| `exclude_senior_executive` | `true` | Drop SES and its equivalents (ES, SL, ST, IE, EP, EX, SN, FT, FB, FX, FJ, EV, SW, RX) and executive titles. |
+| `exclude_senior_executive` | `true` | Drop SES and its equivalents (ES, SL, ST, IE, EP, EX, SN, FT, FB, FX, FJ, EV, SW, RX), plus executive titles on postings that are not on a graded pay scale (see `senior_executive_terms`). |
 | `excluded_pay_plans` | `[]` | Extra pay plans to treat as executive, for agency-specific plans such as FDIC `EM`/`EO` or FHFA `LL`. |
-| `senior_executive_terms` | built-in | Title phrases that mark an executive role ("deputy director"…). Setting it replaces the built-in list. |
+| `senior_executive_terms` | built-in | Title phrases that mark an executive role ("deputy director"…) that the pay plan does not reveal. They apply only when the posting is **not on a graded pay scale**: it lists no pay plan, lists an executive one (built-in or `excluded_pay_plans`), or posts no whole-number grade of 1 or more (SES posts "00"; lettered bands such as FV-K count as ungraded). A graded posting, such as a GS-15 or GG-15 "Deputy Director, Office of Budget" or an SK-16 or CG-15 director, is screened like any other job. Setting it replaces the built-in list; your terms follow the same rule. Only the title is checked. |
 | `temporary_terms` | built-in | Title phrases that mark a temporary, term, NTE or detail role. Permanence is decided first from the posting's appointment-type code; these only catch what the code misses. Setting it replaces the built-in list. |
 
 Temporary appointments and eligibility gaps are failures but **not** hard no, so they can still show as near misses.

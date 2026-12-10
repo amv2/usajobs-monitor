@@ -117,7 +117,8 @@ def active_filters_text(config: dict[str, Any], decisions_name: str) -> list[str
     if plans:
         line = f"Pay plans excluded: {', '.join(plans)}."
         if filters["exclude_senior_executive"]:
-            line += " Titles naming senior executive roles are also excluded."
+            line += (" Titles naming senior executive roles are also excluded when the posting is not on a "
+                     "numbered grade scale; a graded posting such as a GS-15 deputy director is screened as usual.")
         lines.append(line)
 
     excluded = filters.get("excluded_job_series") or []
