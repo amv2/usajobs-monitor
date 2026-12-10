@@ -189,7 +189,7 @@ usajobs-monitor search --config ~/usajobs/usajobs-monitor.toml
 usajobs-monitor run --config ~/usajobs/usajobs-monitor.toml
 ```
 
-Reports land in `paths.reports_dir`, next to your config file unless you give an absolute path. The run also keeps `usajobs_job_history.json` there; that's how it knows what's new next time.
+Reports land in `paths.reports_dir`, next to your config file unless you give an absolute path. The run also keeps `usajobs_job_history.json` there; that's how it knows what's new next time. Each `run` keeps a complete copy of itself in `runs/<run id>/` as well; set [`report.keep_runs`](https://github.com/amv2/usajobs-monitor/blob/main/docs/CONFIG_REFERENCE.md#report-and-scoring) to delete old ones.
 
 To record a decision, use the control number (the number at the end of the job's USAJOBS link):
 
@@ -262,6 +262,7 @@ usajobs-monitor run --preview-delivery --config ~/usajobs/usajobs-monitor.toml
 How delivery behaves:
 
 - **A failed run never sends reports.** If the search (more than half of its searches) or report validation fails, each channel gets a short fixed notice and no attachments, never error text. Set `delivery.notify_on_failure = false` to skip the notice.
+- **Why it failed stays on your computer.** `run` prints a short reason on standard error, such as `The USAJOBS API answered HTTP 401 Unauthorized. Check USAJOBS_EMAIL and USAJOBS_API_KEY.`, and saves it in the run's `outcome.json`. To see the full error on screen, run `usajobs-monitor search --profile <name>` (or `--config <file>`). [More in the config reference](https://github.com/amv2/usajobs-monitor/blob/main/docs/CONFIG_REFERENCE.md#why-a-run-failed).
 - **Nothing is sent twice.** Each channel records its result in the run folder (`delivery-email.json` and so on). Once a channel has accepted a run, or might have (a connection dropped mid-send), it won't send that run again. Only failures that prove nothing went out, such as a refused connection or a temporary rejection, are retried, up to `delivery.max_attempts` times.
 - **"Accepted" means the server took the message.** It doesn't prove it reached your inbox or phone.
 - **Retry a delivery without searching again** with `usajobs-monitor deliver <run id>` (or `deliver latest`). Channels that already accepted the run are skipped. If a channel says acceptance is uncertain, check whether the message arrived; to send it anyway, delete that channel's `delivery-<channel>.json` from the run folder and retry.
@@ -575,6 +576,7 @@ Good habits:
 6. Compare with the last run's history to flag NEW, CLOSING SOON and dropped jobs, and hide anything you marked not interested.
 7. Write the reports into a fresh run folder, validate them, record file hashes in a manifest, and only then publish them to `paths.reports_dir`.
 8. Deliver to each configured channel after checking the reports still match the manifest's hashes, and record each channel's result in the run folder.
+9. With `report.keep_runs` set, delete the oldest run folders beyond it, keeping any whose delivery is pending or failed.
 
 ## Roadmap
 

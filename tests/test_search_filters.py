@@ -68,9 +68,15 @@ class PagingTests(unittest.TestCase):
             api.search_all_jobs(self.SEARCH)
 
     def test_more_than_half_failed_fails_the_run(self):
-        effects = [RuntimeError("down"), RuntimeError("down"), page([3], 1)]
-        with mock.patch.object(api, "fetch_usajobs", side_effect=effects), self.assertRaises(api.SearchFailed):
+        last = ValueError("unreadable reply")
+        effects = [RuntimeError("down"), last, page([3], 1)]
+        with mock.patch.object(api, "fetch_usajobs", side_effect=effects), \
+                self.assertRaises(api.SearchFailed) as caught:
             api.search_all_jobs(self.SEARCH, failures=[])
+        # The last search's error is kept as the cause, so the run can say why it failed.
+        self.assertIs(caught.exception.__cause__, last)
+        self.assertEqual((caught.exception.failed, caught.exception.attempted), (2, 3))
+        self.assertEqual(str(caught.exception), "2 of 3 searches failed")
 
 
 class WholeWordTermTests(unittest.TestCase):

@@ -161,6 +161,7 @@ When presets disagree, `excepted` beats `competitive` for `service` (an excepted
 | `report.formats` | `["docx", "xlsx"]` | Which reports to write: `html` (`usajobs_digest.html`, a self-contained page that opens in any browser), `csv` (`usajobs_jobs.csv`, every reviewed job with the list it landed on), `docx` (Word briefing), `xlsx` (Excel tracker). The default keeps older configs writing what they always did; `init` writes `["html", "csv"]`. |
 | `report.closing_soon_days` | `3` | 1 to 14. A listed job closing within this many days (counting today) is flagged CLOSING SOON, and delivered messages open with a "Closing soon" list of those jobs, soonest first, labeled "closes today", "closes tomorrow" or the weekday. That list is not cut by `delivery.max_items`. Jobs you marked `applied`, `interview` or `offer` are left out. Set it to the longest gap between your runs plus a day or two, so one missed run still flags a deadline: 3 to 5 for a Monday/Wednesday/Friday schedule, 8 or more for weekly. |
 | `report.applications` | `true` | List your applications in progress (`applied`, `interview` or `offer` in `paths.decisions_file`) on every run, even after a posting closes and leaves the search results. Delivered messages get a count near the top and a "Your applications" section at the end, and the HTML and Word reports get the same section: date applied, days waiting, last update, and a "no update in 30 days" mark. The Excel tracker gets an Applications sheet with every application, ended ones included. Notes never go to chat messages. With no applications nothing changes. `false` leaves them out everywhere. |
+| `report.keep_runs` | `0` | How many run folders to keep in `runs/` inside `paths.reports_dir`. Every `run` writes a complete folder there (reports, summary, job history, the fit notes cache, delivery records), a few MB each for an active search. `0` keeps every one. A number deletes the oldest folders after each successful run, so that many remain, counting the new one. Never deleted: the run that just finished; a run whose delivery is in progress, pending, uncertain or failed (a `delivery-<channel>.json` that isn't `accepted`, or an `outcome.json` whose `delivery_status` is `failed` or `unknown`), so `deliver <run id>` can still retry it; anything in `runs/` not named like a run folder; and symbolic links, which are never followed (if `runs/` itself is a link, nothing is deleted). The run's `outcome.json` counts what happened in `runs_pruned`: `deleted`, `kept_for_delivery` and `errors`. A channel that fails on every run keeps every run, so fix it or delete those folders yourself. |
 | `scoring.*` | see sample | Ranking weights and pay tiers. Optional; the defaults equal today's behavior. |
 
 ## `[delivery]`
@@ -213,6 +214,18 @@ Tapping the notification opens the first listed job.
 ### Delivery records
 
 Each channel writes `delivery-<channel>.json` into the run folder with `status` `sending`, `accepted`, `unknown` or `failed`. Anything but `failed` blocks a resend of that run to that channel. `usajobs-monitor deliver <run id>` retries only the channels that failed. The outcome of each run, with every channel's result, is in the run folder's `outcome.json` and in `usajobs_delivery_last_run.json` in `paths.reports_dir`.
+
+### Why a run failed
+
+When a run fails, `run` prints a short reason on standard error, for example `Run failed: The USAJOBS API answered HTTP 401 Unauthorized. Check USAJOBS_EMAIL and USAJOBS_API_KEY. 12 of 12 searches failed.` The same reason is saved, only on your computer, as `search_failure` in `outcome.json` and `usajobs_delivery_last_run.json`, and as `failure` in the run's `usajobs_last_run.json`. It has a `category` (`api_http` with the `http_status`, `timeout`, `network`, `api_response`, `search`, `config`, `report_check`, `file` or `unexpected`), a one-line `detail`, and the `stage` that failed (`search`, `check` or `publish`). It is built from error types and status codes, never from error text or a server's reply, which could quote a credential. The failure notice sent to your channels stays the same fixed text and never includes it.
+
+To see the full error on screen, run the search on its own with the same profile:
+
+```bash
+usajobs-monitor search --profile <name>         # or --config <file>
+```
+
+It prints the reason and then each underlying error, including what USAJOBS sent back, with your API key and email replaced by `<USAJOBS_API_KEY>` and `<USAJOBS_EMAIL>`; none of that is saved or sent. If the search works this time, it writes reports and history straight into `paths.reports_dir`, as `search` always does; add `--output-dir <a scratch folder>` to leave them untouched.
 
 ## `[ai]` (optional AI add-on)
 

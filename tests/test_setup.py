@@ -167,22 +167,82 @@ class ProfileTests(unittest.TestCase):
         self.assertIn("alex", out)
         self.assertIn("sam", out)
 
-    def test_run_all_runs_each_profile_and_refuses_a_shared_reports_folder(self):
-        self.save("alex", "alex/reports")
-        self.save("sam", "sam/reports")
+    def run_all(self, *argv, result=(0, {"run_id": "x"})):
+        """``run --all`` with the search faked; returns the exit code, stderr and the profiles that ran."""
         ran = []
 
         def fake_run(settings, deliver=None, **kwargs):
             ran.append(settings.config_path.stem)
-            return 0, {"run_id": "x"}
+            return result
         with patch("usajobs_monitor.runner.run", fake_run), \
                 patch.dict(os.environ, {"USAJOBS_EMAIL": "a@example.invalid", "USAJOBS_API_KEY": "k"}):
-            code, out, _ = self.cli("run", "--all", "--no-deliver")
-        self.assertEqual((code, ran), (0, ["alex", "sam"]))
+            code, _, err = self.cli("run", *argv)
+        return code, err, ran
+
+    def test_run_all_runs_each_profile_and_skips_a_shared_reports_folder(self):
+        self.save("alex", "alex/reports")
+        self.save("sam", "sam/reports")
+        code, err, ran = self.run_all("--all", "--no-deliver")
+        self.assertEqual((code, ran, err), (0, ["alex", "sam"], ""))
         self.save("sam", "alex/reports")
-        code, _, err = self.cli("run", "--all")
+        self.save("lee", "lee/reports")
+        code, err, ran = self.run_all("--all", "--no-deliver")
+        self.assertEqual((code, ran), (2, ["lee"]))
+        self.assertIn("Profile alex skipped: Profiles alex and sam share the reports folder", err)
+        self.assertIn("Profile sam skipped", err)
+        self.assertIn("2 of 3 profiles did not finish cleanly: alex, sam", err)
+
+    def test_run_all_reports_a_bad_profile_and_runs_the_others(self):
+        self.save("alex", "alex/reports")
+        self.save("sam", "sam/reports")
+        folder = profiles.profiles_dir()
+        (folder / "bad.toml").write_text('[search]\nlocations = "Denver, Colorado"\ntarget_role_keywords = ["budget"]\n')
+        (folder / "broken.toml").write_text("[search\n")
+        code, err, ran = self.run_all("--all", "--no-deliver")
+        self.assertEqual((code, ran), (2, ["alex", "sam"]))
+        self.assertIn("Profile bad skipped: Config problems:\n  - search.locations: expected a list", err)
+        self.assertIn("Profile broken skipped: Config problems:\n  - broken.toml: could not parse", err)
+        self.assertIn("2 of 4 profiles did not finish cleanly: bad, broken", err)
+        # The worst exit code wins: a failed search (1) does not hide a bad profile (2).
+        code, err, _ = self.run_all("--all", "--no-deliver", result=(1, {"run_id": "x"}))
         self.assertEqual(code, 2)
-        self.assertIn("share the reports folder", err)
+        self.assertIn("4 of 4 profiles did not finish cleanly: alex, bad, broken, sam", err)
+
+    def test_a_failed_run_says_why_on_stderr_without_exception_text(self):
+        self.save("alex", "alex/reports")
+        failure = {"stage": "search", "category": "api_http", "http_status": 401,
+                   "detail": "The USAJOBS API answered HTTP 401 Unauthorized. Check USAJOBS_EMAIL and USAJOBS_API_KEY."}
+        for argv in (("--profile", "alex"), ("--all",)):
+            with self.subTest(argv=argv):
+                code, err, _ = self.run_all(*argv, "--no-deliver",
+                                            result=(1, {"run_id": "x", "search_failure": failure}))
+                self.assertEqual(code, 1)
+                self.assertIn(f"Run failed: {failure['detail']}", err)
+                self.assertIn("To see the full error on screen, run: usajobs-monitor search --profile alex", err)
+
+    def test_search_shows_the_reason_and_the_full_error_on_screen(self):
+        from email.message import Message
+        from urllib.error import HTTPError
+
+        from usajobs_monitor import api
+
+        def refused(settings, output):
+            try:
+                try:
+                    raise HTTPError(api.USAJOBS_SEARCH_URL, 401, "Unauthorized", Message(), None)
+                except HTTPError as exc:
+                    raise RuntimeError("USAJOBS API returned HTTP 401: key k3y-2-hide for a@example.invalid") from exc
+            except RuntimeError as exc:
+                raise api.SearchFailed(1, 1) from exc
+        self.save("alex", "alex/reports")
+        with patch("usajobs_monitor.runner.run_search", refused), \
+                patch.dict(os.environ, {"USAJOBS_EMAIL": "a@example.invalid", "USAJOBS_API_KEY": "k3y-2-hide"}):
+            code, _, err = self.cli("search", "--profile", "alex")
+        self.assertEqual(code, 1)
+        self.assertIn("Search failed: The USAJOBS API answered HTTP 401 Unauthorized.", err)
+        self.assertIn("SearchFailed: 1 of 1 searches failed", err)
+        self.assertIn("RuntimeError: USAJOBS API returned HTTP 401: key <USAJOBS_API_KEY> for <USAJOBS_EMAIL>", err)
+        self.assertNotIn("k3y-2-hide", err)
 
     def test_init_writes_into_the_profiles_folder(self):
         answers = iter(["", "Denver, Colorado", "", "", "", "budget analyst", "", "", ""])

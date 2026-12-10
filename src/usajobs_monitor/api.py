@@ -117,6 +117,10 @@ def search_label(params: dict[str, Any]) -> str:
 class SearchFailed(RuntimeError):
     """Too many of a run's searches failed for its results to be useful."""
 
+    def __init__(self, failed: int, attempted: int):
+        super().__init__(f"{failed} of {attempted} searches failed")
+        self.failed, self.attempted = failed, attempted
+
 
 def search_all_jobs(config: dict[str, Any], *, failures: list[str] | None = None
                     ) -> tuple[list[dict[str, Any]], int, list[str]]:
@@ -126,7 +130,8 @@ def search_all_jobs(config: dict[str, Any], *, failures: list[str] | None = None
     still fails after its retries is skipped and its label appended, so one bad
     search doesn't cost the whole run. If more than half of the searches fail
     (an outage, or bad credentials), it raises ``SearchFailed`` instead, so the
-    run fails and sends its failure notice rather than an empty digest.
+    run fails and sends its failure notice rather than an empty digest. Its cause
+    is the last search's error, so the run can say why (an HTTP status, a timeout).
     """
     credentials = config["credentials"]
     search = config["search"]
@@ -142,6 +147,7 @@ def search_all_jobs(config: dict[str, Any], *, failures: list[str] | None = None
     }
 
     attempted = 0
+    errors: list[Exception] = []
 
     def collect(params: dict[str, Any]) -> None:
         nonlocal calls, attempted
@@ -151,9 +157,10 @@ def search_all_jobs(config: dict[str, Any], *, failures: list[str] | None = None
         else:
             try:
                 items, used, warning = fetch_all_pages(params, credentials["email"], credentials["api_key"])
-            except (RuntimeError, ValueError):
+            except (RuntimeError, ValueError) as exc:
                 # The error text can echo the API response, so only the search is named.
                 failures.append(search_label(params))
+                errors.append(exc)
                 return
         calls += used
         if warning:
@@ -175,8 +182,8 @@ def search_all_jobs(config: dict[str, Any], *, failures: list[str] | None = None
         if search.get("include_remote_jobs"):
             collect({**base_params, "Keyword": keyword, "RemoteIndicator": "true"})
 
-    if failures and len(failures) * 2 > attempted:
-        raise SearchFailed(f"{len(failures)} of {attempted} searches failed")
+    if len(errors) * 2 > attempted:
+        raise SearchFailed(len(errors), attempted) from errors[-1]
     return jobs, calls, warnings
 
 

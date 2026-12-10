@@ -50,6 +50,7 @@ DEFAULT_SCORING = {
 }
 DEFAULT_REPORT_TITLE = "USAJOBS Job Monitor"
 CLOSING_SOON_DAYS = 3  # report.closing_soon_days: flag postings closing within this many days
+KEEP_RUNS = 0  # report.keep_runs: run folders to keep in reports/runs; 0 keeps every one
 REPORT_FORMATS = ("docx", "xlsx", "html", "csv")
 DEFAULT_REPORT_FORMATS = ("docx", "xlsx")
 
@@ -344,12 +345,13 @@ def validate_config(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
                                   "hiring path code (" + ", ".join(HIRING_PATHS) + "), so it never matches")
 
     report = check.section(config, "report")
-    check.unknown(report, "report", {"title", "formats", "closing_soon_days", "applications"})
+    check.unknown(report, "report", {"title", "formats", "closing_soon_days", "applications", "keep_runs"})
     check.string(report, "title", "report", DEFAULT_REPORT_TITLE)
     if isinstance(report.get("title"), str) and not report["title"].strip():
         report["title"] = DEFAULT_REPORT_TITLE  # a blank title would leave the reports with no heading
     check.number(report, "closing_soon_days", "report", CLOSING_SOON_DAYS, integer=True)
     check.boolean(report, "applications", "report", True)
+    check.number(report, "keep_runs", "report", KEEP_RUNS, integer=True)
     days = report.get("closing_soon_days")
     if isinstance(days, int) and not isinstance(days, bool) and not 1 <= days <= 14:
         check.error("report.closing_soon_days", "expected 1 to 14")
