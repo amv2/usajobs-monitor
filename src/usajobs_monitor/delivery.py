@@ -1,4 +1,4 @@
-"""Send a validated run by email, Discord, Slack or ntfy.
+"""Send a validated run by email, Discord, Slack, ntfy or a webhook of your own.
 
 Delivery reads only the run's manifest, summary and the hashed reports. A
 failed run sends a fixed failure notice with no attachments. Secrets come only
@@ -15,7 +15,9 @@ sends that run again, so a retry delivers only to the channels that failed.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import io
+import ipaddress
 import json
 import os
 import re
@@ -47,6 +49,7 @@ from .digest import (
     build_digest,
     chat_text,
     email_message,
+    run_document,
 )
 from .locking import LockBusy, exclusive_lock
 from .reports import SUMMARY_NAME
@@ -58,6 +61,10 @@ MAX_RECIPIENTS = 10
 DEDUPLICATE_STATES = {"sending", "accepted", "unknown"}
 PREVIEW_DIR = "delivery-preview"
 DISCORD_HOSTS = {"discord.com", "discordapp.com", "ptb.discord.com", "canary.discord.com"}
+# Host names that stay on your own network. Plain http is allowed only for these, for
+# private and loopback addresses, and for names without a dot (a Docker service).
+PRIVATE_SUFFIXES = (".local", ".lan", ".internal", ".home.arpa", ".localhost")
+SIGNATURE_HEADER = "X-Usajobs-Monitor-Signature"
 # Address settings can also come from the environment, so a public config
 # (for example in a GitHub fork) needs no personal addresses.
 EMAIL_ENV = {"username": "USAJOBS_SMTP_USERNAME", "from_address": "USAJOBS_EMAIL_FROM",
@@ -277,9 +284,10 @@ class Channel:
     name = ""
     label = ""
 
-    def __init__(self, settings: dict[str, Any], timeout: int):
+    def __init__(self, settings: dict[str, Any], timeout: int, profile: str = ""):
         self.settings = settings
         self.timeout = timeout
+        self.profile = profile
 
     def prepare(self, env: Mapping[str, str]) -> None:
         """Resolve secrets and check settings. Raises ``DeliveryError``."""
@@ -408,26 +416,29 @@ class EmailChannel(Channel):
                     pass
 
 
-def _open(request: urllib.request.Request, timeout: int):
-    """POST with certificate checks and no redirects. Honors HTTPS_PROXY."""
-    return net.open_url(request, timeout)
+def _open(request: urllib.request.Request, timeout: int, use_proxy: bool = True):
+    """POST with certificate checks and no redirects. Honors HTTPS_PROXY unless
+    ``use_proxy`` is false, for a server on your own network."""
+    return net.open_url(request, timeout, use_proxy)
 
 
 class WebhookChannel(Channel):
     """JSON over HTTPS. Only connection failures that prove nothing was sent are retried."""
 
+    use_proxy = True
+
     def url(self) -> str:
         raise NotImplementedError
 
-    def headers(self) -> dict[str, str]:
+    def headers(self, payload: bytes) -> dict[str, str]:
         return {}
 
     def submit(self, payload: bytes, mark_sending: MarkSending) -> Outcome:
         request = urllib.request.Request(self.url(), data=payload, method="POST", headers={
-            "Content-Type": "application/json", "User-Agent": "usajobs-monitor", **self.headers()})
+            "Content-Type": "application/json", "User-Agent": "usajobs-monitor", **self.headers(payload)})
         mark_sending()
         try:
-            with _open(request, self.timeout) as response:
+            with _open(request, self.timeout, self.use_proxy) as response:
                 code = response.status
                 response.read(65536)
         except urllib.error.HTTPError as exc:
@@ -437,7 +448,7 @@ class WebhookChannel(Channel):
             if isinstance(reason, ssl.SSLCertVerificationError):
                 return "failed", f"{self.label} TLS certificate verification failed.", False
             if isinstance(reason, (socket.gaierror, ConnectionRefusedError)):
-                return "failed", f"Could not connect to {self.label}.", True
+                return "failed", f"{self.label} could not be reached.", True
             return "unknown", f"{self.label} acceptance is uncertain. Review this run before resending.", False
         except (OSError, ValueError):
             return "unknown", f"{self.label} acceptance is uncertain. Review this run before resending.", False
@@ -520,7 +531,7 @@ class NtfyChannel(WebhookChannel):
     def url(self) -> str:
         return self.server + "/"  # JSON publishing posts to the server root
 
-    def headers(self) -> dict[str, str]:
+    def headers(self, payload: bytes) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.token}"} if self.token else {}
 
     def payload(self, digest: Digest, run: Run) -> bytes:
@@ -539,15 +550,75 @@ class NtfyChannel(WebhookChannel):
         return json.dumps(body).encode()
 
 
+def _private_host(host: str) -> bool:
+    """This computer or your own network: loopback and private addresses, names without a
+    dot (a Docker service such as ``n8n``) and names such as ``homeassistant.local``."""
+    host = host.lower().rstrip(".")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return "." not in host or host.endswith(PRIVATE_SUFFIXES)
+    return address.is_private or address.is_loopback or address.is_link_local
+
+
+def _webhook_url(value: str, var: str) -> tuple[str, bool]:
+    """``(url, private)``. https anywhere; plain http only on your own network, so the
+    URL's token and the results don't cross the internet unencrypted."""
+    try:
+        url = urlsplit(value)
+        url.port  # noqa: B018 - raises on a bad port
+        host = url.hostname or ""
+        private = bool(host) and _private_host(host)
+        if (not value.isascii() or not value.isprintable() or " " in value
+                or url.scheme not in ("https", "http") or not host or url.username or url.password
+                or (url.scheme == "http" and not private)):
+            raise ValueError
+    except ValueError:
+        raise DeliveryError(f"The URL in {var} is not a valid webhook address. Use https://, or http:// "
+                            "only for a server on this computer or your own network.") from None
+    return value, private
+
+
+class GenericWebhookChannel(WebhookChannel):
+    """The run's results as versioned JSON (``usajobs-monitor/run/v1``) for any tool.
+
+    With ``secret_env`` set, each request carries an HMAC-SHA256 of the exact body,
+    so the receiver can check that it came from you and was not changed."""
+
+    name, label = "webhook", "The webhook"
+
+    def prepare(self, env: Mapping[str, str]) -> None:
+        var = self.settings["url_env"]
+        self.webhook, private = _webhook_url(_env_secret(env, var, "The webhook URL"), var)
+        # A proxy can't reach a server on your own network.
+        self.use_proxy = not private
+        # Optional, like the ntfy token: requests are signed only when the variable holds a value.
+        self.secret = str(env.get(self.settings["secret_env"]) or "").strip()
+
+    def url(self) -> str:
+        return self.webhook
+
+    def headers(self, payload: bytes) -> dict[str, str]:
+        if not self.secret:
+            return {}
+        digest = hmac.new(self.secret.encode(), payload, hashlib.sha256).hexdigest()
+        return {SIGNATURE_HEADER: f"sha256={digest}"}
+
+    def payload(self, digest: Digest, run: Run) -> bytes:
+        document = run_document(digest, run.manifest, run.summary, profile=self.profile)
+        return (json.dumps(document, indent=2) + "\n").encode()
+
+
 CHANNEL_TYPES: dict[str, type[Channel]] = {
     "email": EmailChannel, "discord": DiscordChannel, "slack": SlackChannel, "ntfy": NtfyChannel,
+    "webhook": GenericWebhookChannel,
 }
 
 
-def enabled_channels(config: Mapping[str, Any]) -> list[Channel]:
+def enabled_channels(config: Mapping[str, Any], profile: str = "") -> list[Channel]:
     delivery = config["delivery"]
     timeout = delivery["timeout_seconds"]
-    return [CHANNEL_TYPES[name](delivery[name], timeout) for name in DELIVERY_CHANNELS
+    return [CHANNEL_TYPES[name](delivery[name], timeout, profile) for name in DELIVERY_CHANNELS
             if isinstance(delivery.get(name), dict) and delivery[name].get("enabled", True)]
 
 
@@ -629,7 +700,9 @@ def deliver(run_dir: Path, settings: Settings, *, env: Mapping[str, str] | None 
     env = keychain.environment() if env is None else env
     config = settings.config
     options = config["delivery"]
-    channels = enabled_channels(config)
+    # The profile's name (its file name), so a webhook receiver can tell profiles apart.
+    profile = settings.config_path.stem
+    channels = enabled_channels(config, profile)
     if not channels and not dry_run:
         return {"status": "disabled", "message": "", "channels": {}}
     try:
@@ -646,7 +719,7 @@ def deliver(run_dir: Path, settings: Settings, *, env: Mapping[str, str] | None 
                 chosen = next((c for c in channels if c.name == name), None)
                 defaults = {"email": {"username": "", "from_address": "", "to_addresses": [],
                                       "attach_reports": True}, "ntfy": {"priority": 3}}.get(name, {})
-                files += (chosen or kind(defaults, 30)).preview(digest, run, folder, env)
+                files += (chosen or kind(defaults, 30, profile)).preview(digest, run, folder, env)
             return {"status": "preview", "message": f"Previews written to {folder}.",
                     "files": [str(f) for f in files], "channels": {}}
         if run.manifest.get("preview_only") is True:

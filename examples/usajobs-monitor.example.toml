@@ -120,6 +120,8 @@ formats = ["html", "csv"]   # also "docx" (Word briefing) and "xlsx" (Excel trac
 #
 # [delivery.discord]            # webhook from USAJOBS_DISCORD_WEBHOOK_URL
 # [delivery.slack]              # webhook from USAJOBS_SLACK_WEBHOOK_URL
+# [delivery.webhook]            # JSON to your own URL from USAJOBS_WEBHOOK_URL; signed when
+#                               # USAJOBS_WEBHOOK_SECRET is set (docs/CONFIG_REFERENCE.md)
 # [delivery.ntfy]               # topic from USAJOBS_NTFY_TOPIC
 # server = "https://ntfy.sh"
 

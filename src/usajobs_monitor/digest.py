@@ -57,6 +57,10 @@ class Digest:
     finished: datetime
     paragraphs: list[str]
     sections: list[Section]
+    # How it was built, for channels that send the run's data rather than this text.
+    max_items: int = 5
+    near_misses: str = "new"
+    preview: bool = False
 
 
 def text(value: object, default: str = "Not listed") -> str:
@@ -319,7 +323,8 @@ def build_digest(manifest: dict, summary: dict, finished: datetime, *, max_items
     if preview:
         subject = f"PREVIEW — {subject}"
         paragraphs.insert(0, "Local preview only. This message has not been sent.")
-    return Digest(subject, manifest["status"] == "ok", manifest["run_id"], finished, paragraphs, sections)
+    return Digest(subject, manifest["status"] == "ok", manifest["run_id"], finished, paragraphs, sections,
+                  max_items=max_items, near_misses=near_misses, preview=preview)
 
 
 def plain_text(digest: Digest, note: str = "") -> str:
@@ -431,3 +436,142 @@ def chat_text(digest: Digest, *, limit: int, link: str = "{url}", bold: str = "{
     if skipped:
         out += f"\n\n{skipped} more entries are in the reports."
     return (out + footer)[:limit]
+
+
+# --- the webhook's JSON document --------------------------------------------
+
+RUN_SCHEMA = "usajobs-monitor/run/v1"
+# Summary list -> the posting's category in the document.
+CATEGORIES = {"matches": "match", "watch_list": "watch", "top_near_misses": "near_miss"}
+
+
+def _known(value: object) -> str | None:
+    """Cleaned text, or None when the run didn't record it."""
+    value = text(value, "")
+    return None if not value or value.casefold() == "not listed" else value
+
+
+def _amount(value: object) -> int | float | None:
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else None
+
+
+def _flags(entry: dict) -> list[str]:
+    flags = entry.get("flags")
+    return [f for f in flags if isinstance(f, str)] if isinstance(flags, list) else []
+
+
+def _posting(entry: dict, category: str) -> dict:
+    """One posting with plain values: None where the run has nothing to say."""
+    level = text(entry.get("ai_level"), "")
+    flags = _flags(entry)
+    return {
+        "control_number": _known(entry.get("control_number")),
+        "title": _known(entry.get("title")),
+        "agency": _known(entry.get("agency")),
+        "location": _known(entry.get("location")),
+        "grade": _known(grade(entry)) if _known(entry.get("pay_plan")) else _known(entry.get("grade")),
+        "pay_min": _amount(entry.get("pay_min")),
+        "pay_max": _amount(entry.get("pay_max")),
+        "close_date": iso_date(entry.get("close_date")) or None,
+        "url": job_url(entry.get("url")) or None,
+        "category": category,
+        "new": "NEW" in flags,
+        "closing_soon": "CLOSING SOON" in flags,
+        "ai_fit": {"level": level.lower(), "note": _known(entry.get("ai_note")),
+                   "main_gap": _known(entry.get("ai_gap"))} if level else None,
+    }
+
+
+def _postings(summary: dict, max_items: int, near_misses: str) -> list[dict]:
+    """The postings the messages list: each list's first ``max_items`` (near misses only when
+    new, unless ``near_misses`` is "all"), then any posting closing soon that those left out."""
+    chosen: list[dict] = []
+    seen: set[str] = set()
+
+    def add(entry: dict, category: str) -> None:
+        number = text(entry.get("control_number"), "")
+        if number and number in seen:
+            return
+        seen.add(number)
+        chosen.append(_posting(entry, category))
+
+    for key, category in CATEGORIES.items():
+        entries = _entries(summary, key)
+        if key == "top_near_misses" and near_misses != "all":
+            entries = [e for e in entries if "NEW" in _flags(e)]
+        for entry in entries[:max_items]:
+            add(entry, category)
+    for entry in _entries(summary, "closing_soon_jobs")[:CLOSING_SOON_LIMIT]:
+        if entry.get("list") in CATEGORIES.values():
+            add(entry, entry["list"])
+    return chosen
+
+
+def _application(entry: dict) -> dict:
+    """An application in progress. Your own note stays out: the receiving tool may share it."""
+    status = entry.get("status")
+    return {
+        "control_number": _known(entry.get("control_number")),
+        "title": _known(entry.get("title")),
+        "agency": _known(entry.get("agency")),
+        "status": status if status in ACTIVE_STATUSES else None,
+        "applied_on": iso_date(entry.get("applied_on")) or None,
+        "days_since_applied": _days(entry.get("days_since_applied")),
+        "last_update": iso_date(entry.get("last_update")) or None,
+        "days_since_update": _days(entry.get("days_since_update")),
+        "stale": entry.get("stale") is True,
+        "category": entry.get("list") if entry.get("list") in STILL_LISTED else None,
+        "url": job_url(entry.get("url")) or None,
+    }
+
+
+def run_document(digest: Digest, manifest: dict, summary: dict, *, profile: str = "") -> dict:
+    """The run as versioned JSON for tools such as n8n, Zapier or Home Assistant.
+
+    It lists the same postings as the messages, under the same ``delivery.max_items``
+    and ``delivery.near_misses`` rules. A failed run carries only the fixed failure
+    notice, never the summary's contents."""
+    document: dict = {
+        "schema": RUN_SCHEMA,
+        "run_id": digest.run_id,
+        "profile": profile or None,
+        "status": "ok" if digest.ok else "error",
+        "preview": digest.preview,
+        "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "finished_at": digest.finished.isoformat(timespec="seconds"),
+        "headline": digest.subject,
+        "message": None,
+        "incomplete": False,
+        "baseline": False,
+        "settings": {"max_items": digest.max_items, "near_misses": digest.near_misses},
+        "counts": None,
+        "postings": [],
+        "applications": [],
+    }
+    if not digest.ok:
+        document["message"] = text(manifest.get("failure_message"),
+                                   "The search or report generation did not complete.")
+        return document
+    new = summary.get("new_since_last_run") if isinstance(summary.get("new_since_last_run"), dict) else {}
+    applications = _entries(summary, "applications_in_progress")
+    document.update(
+        incomplete=summary.get("incomplete") is True,
+        baseline=summary.get("history_baseline") is True,
+        counts={
+            "jobs_reviewed": count(summary.get("jobs_reviewed")),
+            "searches": count(summary.get("usajobs_searches")),
+            "matches": count(summary.get("matches_after_final_filters")),
+            "target_agency_matches": count(summary.get("target_agency_matches")),
+            "watch_list": count(summary.get("watch_list_count")),
+            "near_misses": count(summary.get("near_misses_reported")),
+            "new_matches": count(new.get("matches")),
+            "new_watch_list": count(new.get("watch_list")),
+            "new_near_misses": count(new.get("near_misses")),
+            "closing_soon": count(summary.get("closing_soon")),
+            "applications_in_progress": len(applications),
+            "dropped": len(_entries(summary, "dropped_since_last_run")),
+        },
+        postings=_postings(summary, digest.max_items, digest.near_misses),
+        applications=[_application(e) for e in applications[:APPLICATIONS_LIMIT]],
+    )
+    return document

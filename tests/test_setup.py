@@ -100,6 +100,17 @@ class WizardTests(unittest.TestCase):
         self.assertNotIn("target", config)
         self.assertEqual(config["report"]["formats"], ["html", "csv"])
 
+    def test_webhook_channel_names_its_variable(self):
+        answers = ["", "", "", "Denver, Colorado", "", "", "", "", "budget", "", "6", ""]
+        wizard, said = scripted(answers)
+        text = render_profile(wizard.run())
+        self.assertIn("[delivery.webhook]", text)
+        self.assertTrue(any("USAJOBS_WEBHOOK_URL" in line for line in said))
+        path = self.base / "p.toml"
+        path.write_text(text)
+        config = load_settings(path, require_credentials=False).config
+        self.assertEqual(config["delivery"]["webhook"]["url_env"], "USAJOBS_WEBHOOK_URL")
+
     def test_invalid_answers_are_asked_again(self):
         wizard, said = scripted(["0", "9,1", "", "Austin, Texas", "x", "10", "maybe", "n", "16", "",
                                  "data", "", "", ""])

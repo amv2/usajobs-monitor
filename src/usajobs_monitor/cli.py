@@ -366,7 +366,7 @@ CREDENTIAL_NAMES = ("USAJOBS_EMAIL", "USAJOBS_API_KEY")
 
 def _credential_names(config_path: Path) -> list[tuple[str, bool]]:
     """``(variable, required)`` for the API credentials and each enabled channel's secrets."""
-    from .config import DELIVERY_CHANNELS, DELIVERY_SECRET_ENV
+    from .config import DELIVERY_CHANNELS, DELIVERY_SECRET_ENV, OPTIONAL_SECRET_ENV
 
     names = [(name, True) for name in CREDENTIAL_NAMES]
     if not config_path.is_file():
@@ -376,7 +376,7 @@ def _credential_names(config_path: Path) -> list[tuple[str, bool]]:
     for channel in DELIVERY_CHANNELS:
         settings = delivery.get(channel)
         if isinstance(settings, dict) and settings.get("enabled", True):
-            names += [(settings[key], key != "token_env") for key in DELIVERY_SECRET_ENV[channel]]
+            names += [(settings[key], key not in OPTIONAL_SECRET_ENV) for key in DELIVERY_SECRET_ENV[channel]]
     ai = config["ai"]
     if ai["provider"] in ("anthropic", "openai") and ai["api_key_env"] and (ai["fit_notes"] or ai["send_resume"]):
         names.append((ai["api_key_env"], False))

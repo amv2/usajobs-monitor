@@ -12,6 +12,7 @@ from typing import Any
 
 from .jobs import (
     agency_display,
+    annual_pay_range,
     as_text,
     grade_display,
     job_id,
@@ -422,13 +423,17 @@ def shorten(value: str, limit: int) -> str:
 
 def summary_entry(result: ReviewResult, view: RunView, *, with_reasons: bool = False) -> dict[str, Any]:
     job = result.job
+    pay_min, pay_max = annual_pay_range(job)
     entry = {
         "title": job.get("PositionTitle", ""),
         "agency": job.get("OrganizationName", ""),
+        "location": location_display(job),
         "url": job_url(job),
         "control_number": job_id(job),
         "score": result.score,
         "salary": salary_display(job),
+        "pay_min": pay_min,
+        "pay_max": pay_max,
         "pay_plan": pay_plan_display(job),
         "grade": grade_display(job),
         "promotion_potential": promotion_potential_display(job),

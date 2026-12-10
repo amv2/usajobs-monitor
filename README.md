@@ -43,7 +43,7 @@ Open `usajobs_digest.html` in `me/reports` inside your [profiles folder](https:/
   - **Near misses** fail exactly one check, shown as "Only failed check: …". Hard-no failures (wrong occupation, executive role, another agency's internal posting) never appear here.
 - **Remembers between runs.** Each job is flagged **NEW** the first time it appears and **CLOSING SOON** when three days or less remain, and jobs that disappeared are noted. You can record a decision (applied, not interested, watching) so a job stops nagging you, and each run lists your applications in progress with how long they've waited.
 - **Runs safely on a schedule.** Each run works in its own folder and publishes reports only after they pass validation. A lock stops two runs from overlapping, and a failed run never overwrites the last good report or puts raw errors in anything that gets sent to you.
-- **Delivers results where you'll see them.** Email through any SMTP server with the reports attached, or a short digest to Discord, Slack or ntfy. A retry never sends the same run twice.
+- **Delivers results where you'll see them.** Email through any SMTP server with the reports attached, a short digest to Discord, Slack or ntfy, or the results as JSON to a webhook for n8n, Zapier, Home Assistant or your own script. A retry never sends the same run twice.
 - **Optional AI help, off by default.** Each run can add short notes comparing your resume with each match (a fit level, gaps, resume wording to fix) and list stronger fits first without hiding any job, using a subscription you already have through the Claude Code, Codex or Gemini command-line tools, a local model with Ollama, or an API key. [docs/AI.md](https://github.com/amv2/usajobs-monitor/blob/main/docs/AI.md) compares the options. With the `mcp` extra, an AI assistant such as Claude Desktop can search and screen postings through your profile. Nothing in the core needs either one, and your resume is sent only when you turn that on.
 - **Sets itself up.** `usajobs-monitor init` asks a few questions and writes your profile, with starting eligibility for your applicant type: current federal employee, excepted service, veteran, military spouse, student, recent graduate, former federal employee, Schedule A, or the general public.
 
@@ -220,7 +220,7 @@ control_number,status,note
 
 ## 6. Get results delivered
 
-A run can send its results by email (any SMTP server), Discord, Slack or [ntfy](https://ntfy.sh) push notifications. Add a `[delivery.<channel>]` table for each one you want; with none, reports simply stay in `paths.reports_dir` (a synced folder such as iCloud Drive, OneDrive or Dropbox works for reading them on your phone).
+A run can send its results by email (any SMTP server), Discord, Slack, [ntfy](https://ntfy.sh) push notifications, or a webhook that hands them as JSON to a tool such as n8n, Zapier or Home Assistant. Add a `[delivery.<channel>]` table for each one you want; with none, reports simply stay in `paths.reports_dir` (a synced folder such as iCloud Drive, OneDrive or Dropbox works for reading them on your phone).
 
 ```toml
 [delivery.email]
@@ -235,7 +235,7 @@ to_addresses  = ["you@example.com"]
 server = "https://ntfy.sh"
 ```
 
-Email carries a short digest with each report in `report.formats` attached. The digest has the counts and one compact entry per listed job: its AI fit level when fit notes are on, agency, grade, closing date, the first sentence of the AI note (plus the main gap for Stretch and Unlikely fits), why a near miss was excluded, and a link, so it reads well on a phone; the full notes stay in the reports. Discord, Slack and ntfy get the same digest, cut to fit the service's length limit. Near misses are listed only when new, unless you set `delivery.near_misses = "all"`. Every key is in the [config reference](https://github.com/amv2/usajobs-monitor/blob/main/docs/CONFIG_REFERENCE.md#delivery).
+Email carries a short digest with each report in `report.formats` attached. The digest has the counts and one compact entry per listed job: its AI fit level when fit notes are on, agency, grade, closing date, the first sentence of the AI note (plus the main gap for Stretch and Unlikely fits), why a near miss was excluded, and a link, so it reads well on a phone; the full notes stay in the reports. Discord, Slack and ntfy get the same digest, cut to fit the service's length limit. The webhook gets the same jobs as a [versioned JSON document](https://github.com/amv2/usajobs-monitor/blob/main/docs/CONFIG_REFERENCE.md#deliverywebhook) with pay, location, AI fit and your applications in progress, optionally signed so the receiver can check it came from you. Near misses are listed only when new, unless you set `delivery.near_misses = "all"`. Every key is in the [config reference](https://github.com/amv2/usajobs-monitor/blob/main/docs/CONFIG_REFERENCE.md#delivery).
 
 **Secrets go in environment variables or your keychain**, like your API key ([step 3](#or-keep-them-in-your-system-keychain)). A password or webhook URL in the config file is an error, so a config you share or commit can't leak one.
 
@@ -246,6 +246,8 @@ Email carries a short digest with each report in `report.formats` attached. The 
 | `USAJOBS_SLACK_WEBHOOK_URL` | Slack (an app with incoming webhooks) |
 | `USAJOBS_NTFY_TOPIC` | ntfy. Anyone who knows a topic on the public server can read it, so pick a long random one. |
 | `USAJOBS_NTFY_TOKEN` | ntfy, optional access token for a protected topic |
+| `USAJOBS_WEBHOOK_URL` | Webhook: the URL to POST to, for example an n8n or Home Assistant webhook. `https://`, or `http://` only on your own network. |
+| `USAJOBS_WEBHOOK_SECRET` | Webhook, optional. Signs each request (`X-Usajobs-Monitor-Signature`) so the receiver can check it. |
 | `USAJOBS_SMTP_USERNAME`, `USAJOBS_EMAIL_FROM`, `USAJOBS_EMAIL_TO` | Optional. Override the email addresses, so a config in a shared repository needs none. `USAJOBS_EMAIL_TO` takes a comma-separated list. |
 
 Each channel can read a different variable name instead, for example `password_env = "FASTMAIL_APP_PASSWORD"`.
@@ -257,7 +259,7 @@ usajobs-monitor check-config --config ~/usajobs/usajobs-monitor.toml    # says "
 usajobs-monitor run --preview-delivery --config ~/usajobs/usajobs-monitor.toml
 ```
 
-`--preview-delivery` runs the search and writes every message format (`email.eml`, `email.txt`, `discord.json`, `slack.json`, `ntfy.json`) into the run's `delivery-preview` folder without reading any secret or sending anything. After that, a plain `usajobs-monitor run` searches and sends.
+`--preview-delivery` runs the search and writes every message format (`email.eml`, `email.txt`, `discord.json`, `slack.json`, `ntfy.json`, `webhook.json`) into the run's `delivery-preview` folder without reading any secret or sending anything. After that, a plain `usajobs-monitor run` searches and sends.
 
 How delivery behaves:
 
@@ -404,7 +406,7 @@ No computer to leave on? GitHub can run the monitor on its own servers. The repo
 
    Uploading them with **Add file → Upload files** on GitHub works too. To keep the profile somewhere else in the repository, set a repository variable named `USAJOBS_CONFIG` to its path.
 
-3. **Add your secrets** under **Settings → Secrets and variables → Actions → New repository secret**. `USAJOBS_EMAIL` and `USAJOBS_API_KEY` are required; add the delivery secrets for the channels in your profile, with the same names as in [step 6](#6-get-results-delivered): `USAJOBS_SMTP_PASSWORD`, `USAJOBS_SMTP_USERNAME`, `USAJOBS_EMAIL_FROM`, `USAJOBS_EMAIL_TO`, `USAJOBS_DISCORD_WEBHOOK_URL`, `USAJOBS_SLACK_WEBHOOK_URL`, `USAJOBS_NTFY_TOPIC` and `USAJOBS_NTFY_TOKEN`. Secrets never appear in logs. The workflow passes only these names, so leave `password_env` and the other `*_env` settings at their defaults.
+3. **Add your secrets** under **Settings → Secrets and variables → Actions → New repository secret**. `USAJOBS_EMAIL` and `USAJOBS_API_KEY` are required; add the delivery secrets for the channels in your profile, with the same names as in [step 6](#6-get-results-delivered): `USAJOBS_SMTP_PASSWORD`, `USAJOBS_SMTP_USERNAME`, `USAJOBS_EMAIL_FROM`, `USAJOBS_EMAIL_TO`, `USAJOBS_DISCORD_WEBHOOK_URL`, `USAJOBS_SLACK_WEBHOOK_URL`, `USAJOBS_NTFY_TOPIC`, `USAJOBS_NTFY_TOKEN`, `USAJOBS_WEBHOOK_URL` and `USAJOBS_WEBHOOK_SECRET`. Secrets never appear in logs. The workflow passes only these names, so leave `password_env` and the other `*_env` settings at their defaults.
 
 4. **Try it.** Open the **Actions** tab, enable workflows if GitHub asks, pick **usajobs-monitor**, choose **Run workflow** and set mode to `preview`. That searches and writes the messages as files without sending anything. Download the run's `usajobs-reports-…` artifact to see the reports and the `delivery-preview` folder. Then run it again with mode `send`.
 

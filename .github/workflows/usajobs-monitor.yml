@@ -97,6 +97,8 @@ jobs:
           USAJOBS_SLACK_WEBHOOK_URL: ${{ secrets.USAJOBS_SLACK_WEBHOOK_URL }}
           USAJOBS_NTFY_TOPIC: ${{ secrets.USAJOBS_NTFY_TOPIC }}
           USAJOBS_NTFY_TOKEN: ${{ secrets.USAJOBS_NTFY_TOKEN }}
+          USAJOBS_WEBHOOK_URL: ${{ secrets.USAJOBS_WEBHOOK_URL }}
+          USAJOBS_WEBHOOK_SECRET: ${{ secrets.USAJOBS_WEBHOOK_SECRET }}
         run: |
           usajobs-monitor check-config --config "$CONFIG"
           case "$MODE" in

@@ -55,13 +55,16 @@ DEFAULT_REPORT_FORMATS = ("docx", "xlsx")
 
 # Delivery secrets live only in environment variables (or the keychain under
 # the same names). Each channel names the variables it reads; the defaults below apply when a ``*_env`` key is left out.
-DELIVERY_CHANNELS = ("email", "discord", "slack", "ntfy")
+DELIVERY_CHANNELS = ("email", "discord", "slack", "ntfy", "webhook")
 DELIVERY_SECRET_ENV = {
     "email": {"password_env": "USAJOBS_SMTP_PASSWORD"},
     "discord": {"webhook_url_env": "USAJOBS_DISCORD_WEBHOOK_URL"},
     "slack": {"webhook_url_env": "USAJOBS_SLACK_WEBHOOK_URL"},
     "ntfy": {"topic_env": "USAJOBS_NTFY_TOPIC", "token_env": "USAJOBS_NTFY_TOKEN"},
+    "webhook": {"url_env": "USAJOBS_WEBHOOK_URL", "secret_env": "USAJOBS_WEBHOOK_SECRET"},
 }
+# Secrets a channel uses only when their variable holds a value.
+OPTIONAL_SECRET_ENV = {"token_env", "secret_env"}
 SMTP_SECURITY = {"ssl": 465, "starttls": 587}
 TARGET_MATCH_MODES = ("at_grade", "above_grade")
 # The optional AI add-on ([ai]); see fit.py. Nothing here is used unless asked for.
