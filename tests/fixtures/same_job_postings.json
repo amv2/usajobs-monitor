@@ -1,0 +1,435 @@
+{
+  "about": "Offline USAJOBS search pages for twin and re-post tests. All agencies, numbers and announcements are made up.",
+  "earlier_run": {
+    "SearchResult": {
+      "SearchResultCount": 1,
+      "SearchResultCountAll": 1,
+      "SearchResultItems": [
+        {
+          "MatchedObjectId": "812300007",
+          "MatchedObjectDescriptor": {
+            "PositionID": "EX-26-0907-DE",
+            "PositionTitle": "FINANCIAL ANALYST",
+            "PositionURI": "https://www.usajobs.gov/job/812300007",
+            "PositionLocationDisplay": "Denver, Colorado",
+            "PositionLocation": [
+              {
+                "LocationName": "Denver, Colorado",
+                "CountryCode": "United States",
+                "CountrySubDivisionCode": "Colorado",
+                "CityName": "Denver, Colorado"
+              }
+            ],
+            "OrganizationName": "Example Agency",
+            "DepartmentName": "Department of Example",
+            "JobCategory": [
+              {
+                "Name": "Financial Administration and Program",
+                "Code": "0501"
+              }
+            ],
+            "JobGrade": [
+              {
+                "Code": "GS"
+              }
+            ],
+            "PositionOfferingType": [
+              {
+                "Name": "Permanent",
+                "Code": "15317"
+              }
+            ],
+            "PositionRemuneration": [
+              {
+                "MinimumRange": "99000",
+                "MaximumRange": "150000",
+                "RateIntervalCode": "PA",
+                "Description": "Per Year"
+              }
+            ],
+            "PublicationStartDate": "2026-09-01T00:00:00.0000",
+            "ApplicationCloseDate": "2026-09-30T23:59:59.9970",
+            "QualificationSummary": "Example qualifications for a financial analyst.",
+            "UserArea": {
+              "Details": {
+                "LowGrade": "13",
+                "HighGrade": "13",
+                "OrganizationCodes": "EX00/EX01",
+                "HiringPath": [
+                  "public"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "this_run": {
+    "SearchResult": {
+      "SearchResultCount": 6,
+      "SearchResultCountAll": 6,
+      "SearchResultItems": [
+        {
+          "MatchedObjectId": "812345601",
+          "MatchedObjectDescriptor": {
+            "PositionID": "EX-27-1001-DE",
+            "PositionTitle": "Budget Analyst",
+            "PositionURI": "https://www.usajobs.gov/job/812345601",
+            "PositionLocationDisplay": "Denver, Colorado",
+            "PositionLocation": [
+              {
+                "LocationName": "Denver, Colorado",
+                "CountryCode": "United States",
+                "CountrySubDivisionCode": "Colorado",
+                "CityName": "Denver, Colorado"
+              }
+            ],
+            "OrganizationName": "Example Agency",
+            "DepartmentName": "Department of Example",
+            "JobCategory": [
+              {
+                "Name": "Budget Analysis",
+                "Code": "0560"
+              }
+            ],
+            "JobGrade": [
+              {
+                "Code": "GS"
+              }
+            ],
+            "PositionOfferingType": [
+              {
+                "Name": "Permanent",
+                "Code": "15317"
+              }
+            ],
+            "PositionRemuneration": [
+              {
+                "MinimumRange": "99000",
+                "MaximumRange": "150000",
+                "RateIntervalCode": "PA",
+                "Description": "Per Year"
+              }
+            ],
+            "PublicationStartDate": "2026-11-02T00:00:00.0000",
+            "ApplicationCloseDate": "2099-11-16T23:59:59.9970",
+            "QualificationSummary": "Example qualifications for a budget analyst.",
+            "UserArea": {
+              "Details": {
+                "LowGrade": "12",
+                "HighGrade": "13",
+                "OrganizationCodes": "EX00/EX01",
+                "HiringPath": [
+                  "public"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "MatchedObjectId": "812345602",
+          "MatchedObjectDescriptor": {
+            "PositionID": "EX-27-1001-MP",
+            "PositionTitle": "Budget Analyst",
+            "PositionURI": "https://www.usajobs.gov/job/812345602",
+            "PositionLocationDisplay": "Denver, Colorado",
+            "PositionLocation": [
+              {
+                "LocationName": "Denver, Colorado",
+                "CountryCode": "United States",
+                "CountrySubDivisionCode": "Colorado",
+                "CityName": "Denver, Colorado"
+              }
+            ],
+            "OrganizationName": "Example Agency",
+            "DepartmentName": "Department of Example",
+            "JobCategory": [
+              {
+                "Name": "Budget Analysis",
+                "Code": "0560"
+              }
+            ],
+            "JobGrade": [
+              {
+                "Code": "GS"
+              }
+            ],
+            "PositionOfferingType": [
+              {
+                "Name": "Permanent",
+                "Code": "15317"
+              }
+            ],
+            "PositionRemuneration": [
+              {
+                "MinimumRange": "99000",
+                "MaximumRange": "150000",
+                "RateIntervalCode": "PA",
+                "Description": "Per Year"
+              }
+            ],
+            "PublicationStartDate": "2026-11-02T00:00:00.0000",
+            "ApplicationCloseDate": "2099-11-16T23:59:59.9970",
+            "QualificationSummary": "Example qualifications for a budget analyst.",
+            "UserArea": {
+              "Details": {
+                "LowGrade": "12",
+                "HighGrade": "13",
+                "OrganizationCodes": "EX00/EX01",
+                "HiringPath": [
+                  "fed-competitive"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "MatchedObjectId": "812345603",
+          "MatchedObjectDescriptor": {
+            "PositionID": "EX-27-1003-DE",
+            "PositionTitle": "Budget Analyst",
+            "PositionURI": "https://www.usajobs.gov/job/812345603",
+            "PositionLocationDisplay": "Denver, Colorado",
+            "PositionLocation": [
+              {
+                "LocationName": "Denver, Colorado",
+                "CountryCode": "United States",
+                "CountrySubDivisionCode": "Colorado",
+                "CityName": "Denver, Colorado"
+              }
+            ],
+            "OrganizationName": "Example Agency",
+            "DepartmentName": "Department of Example",
+            "JobCategory": [
+              {
+                "Name": "Budget Analysis",
+                "Code": "0560"
+              }
+            ],
+            "JobGrade": [
+              {
+                "Code": "GS"
+              }
+            ],
+            "PositionOfferingType": [
+              {
+                "Name": "Permanent",
+                "Code": "15317"
+              }
+            ],
+            "PositionRemuneration": [
+              {
+                "MinimumRange": "99000",
+                "MaximumRange": "150000",
+                "RateIntervalCode": "PA",
+                "Description": "Per Year"
+              }
+            ],
+            "PublicationStartDate": "2026-11-02T00:00:00.0000",
+            "ApplicationCloseDate": "2099-11-16T23:59:59.9970",
+            "QualificationSummary": "Example qualifications for a budget analyst.",
+            "UserArea": {
+              "Details": {
+                "LowGrade": "11",
+                "HighGrade": "11",
+                "OrganizationCodes": "EX00/EX01",
+                "HiringPath": [
+                  "public"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "MatchedObjectId": "812345604",
+          "MatchedObjectDescriptor": {
+            "PositionID": "EX-27-1004-DE",
+            "PositionTitle": "Budget Analyst",
+            "PositionURI": "https://www.usajobs.gov/job/812345604",
+            "PositionLocationDisplay": "Boise, Idaho",
+            "PositionLocation": [
+              {
+                "LocationName": "Boise, Idaho",
+                "CountryCode": "United States",
+                "CountrySubDivisionCode": "Idaho",
+                "CityName": "Boise, Idaho"
+              }
+            ],
+            "OrganizationName": "Example Agency",
+            "DepartmentName": "Department of Example",
+            "JobCategory": [
+              {
+                "Name": "Budget Analysis",
+                "Code": "0560"
+              }
+            ],
+            "JobGrade": [
+              {
+                "Code": "GS"
+              }
+            ],
+            "PositionOfferingType": [
+              {
+                "Name": "Permanent",
+                "Code": "15317"
+              }
+            ],
+            "PositionRemuneration": [
+              {
+                "MinimumRange": "99000",
+                "MaximumRange": "150000",
+                "RateIntervalCode": "PA",
+                "Description": "Per Year"
+              }
+            ],
+            "PublicationStartDate": "2026-11-02T00:00:00.0000",
+            "ApplicationCloseDate": "2099-11-16T23:59:59.9970",
+            "QualificationSummary": "Example qualifications for a budget analyst.",
+            "UserArea": {
+              "Details": {
+                "LowGrade": "12",
+                "HighGrade": "13",
+                "OrganizationCodes": "EX00/EX01",
+                "HiringPath": [
+                  "public"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "MatchedObjectId": "812345605",
+          "MatchedObjectDescriptor": {
+            "PositionID": "EX-27-1005-DE",
+            "PositionTitle": "Budget Analyst",
+            "PositionURI": "https://www.usajobs.gov/job/812345605",
+            "PositionLocationDisplay": "Denver, Colorado",
+            "PositionLocation": [
+              {
+                "LocationName": "Denver, Colorado",
+                "CountryCode": "United States",
+                "CountrySubDivisionCode": "Colorado",
+                "CityName": "Denver, Colorado"
+              }
+            ],
+            "OrganizationName": "Example Agency",
+            "DepartmentName": "Department of Example",
+            "JobCategory": [
+              {
+                "Name": "Budget Analysis",
+                "Code": "0560"
+              }
+            ],
+            "JobGrade": [
+              {
+                "Code": "GS"
+              }
+            ],
+            "PositionOfferingType": [
+              {
+                "Name": "Permanent",
+                "Code": "15317"
+              }
+            ],
+            "PositionRemuneration": [
+              {
+                "MinimumRange": "99000",
+                "MaximumRange": "150000",
+                "RateIntervalCode": "PA",
+                "Description": "Per Year"
+              }
+            ],
+            "PublicationStartDate": "2026-11-02T00:00:00.0000",
+            "ApplicationCloseDate": "2099-11-16T23:59:59.9970",
+            "QualificationSummary": "Example qualifications for a budget analyst.",
+            "UserArea": {
+              "Details": {
+                "LowGrade": "12",
+                "HighGrade": "13",
+                "OrganizationCodes": "EX00/EX02",
+                "HiringPath": [
+                  "public"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "MatchedObjectId": "812345606",
+          "MatchedObjectDescriptor": {
+            "PositionID": "EX-27-1006-DE",
+            "PositionTitle": "Financial Analyst",
+            "PositionURI": "https://www.usajobs.gov/job/812345606",
+            "PositionLocationDisplay": "Denver, Colorado",
+            "PositionLocation": [
+              {
+                "LocationName": "Denver, Colorado",
+                "CountryCode": "United States",
+                "CountrySubDivisionCode": "Colorado",
+                "CityName": "Denver, Colorado"
+              }
+            ],
+            "OrganizationName": "Example Agency",
+            "DepartmentName": "Department of Example",
+            "JobCategory": [
+              {
+                "Name": "Financial Administration and Program",
+                "Code": "0501"
+              }
+            ],
+            "JobGrade": [
+              {
+                "Code": "GS"
+              }
+            ],
+            "PositionOfferingType": [
+              {
+                "Name": "Permanent",
+                "Code": "15317"
+              }
+            ],
+            "PositionRemuneration": [
+              {
+                "MinimumRange": "99000",
+                "MaximumRange": "150000",
+                "RateIntervalCode": "PA",
+                "Description": "Per Year"
+              }
+            ],
+            "PublicationStartDate": "2026-11-02T00:00:00.0000",
+            "ApplicationCloseDate": "2099-11-16T23:59:59.9970",
+            "QualificationSummary": "Example qualifications for a financial analyst.",
+            "UserArea": {
+              "Details": {
+                "LowGrade": "13",
+                "HighGrade": "13",
+                "OrganizationCodes": "EX00/EX01",
+                "HiringPath": [
+                  "public"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "history_from_0_4_5": {
+    "version": 1,
+    "run_marker": "2026-09-29T07:00:00-06:00",
+    "updated": "2026-09-29",
+    "jobs": {
+      "812300007": {
+        "first_seen": "2026-09-01",
+        "last_seen": "2026-09-29",
+        "last_seen_run": "2026-09-29T07:00:00-06:00",
+        "list": "match",
+        "title": "FINANCIAL ANALYST",
+        "agency": "Example Agency",
+        "close_date": "2026-09-30T23:59:59.9970",
+        "url": "https://www.usajobs.gov/job/812300007"
+      }
+    }
+  }
+}

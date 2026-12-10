@@ -134,6 +134,9 @@ def _item(entry: dict, *, eligibility: bool = True, shared: frozenset[str] = fro
         details.append(f"Eligibility: {text(entry.get('eligibility_basis'))}")
     if entry.get("your_status"):
         details.append(f"Your status: {text(entry.get('your_status'))}")
+    # Twins and re-posts: the same job under another control number.
+    if entry.get("same_job"):
+        details.append(f"Same job: {text(entry.get('same_job'))}")
     # Notes usually open with strengths, so a low rating shows its main gap instead.
     if level in ("Stretch", "Unlikely") and entry.get("ai_gap"):
         details.append(f"Main gap: {text(entry.get('ai_gap'))}")
