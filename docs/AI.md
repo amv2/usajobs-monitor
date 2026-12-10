@@ -286,6 +286,8 @@ Allow the whole command line, exactly: `export USAJOBS_ALLOW_AI_PROVIDER='my-mod
 
 ## If something goes wrong
 
+When notes could not be written for some postings, delivered messages open with a line such as "Fit notes: 7 of 8 could not be written (...)" that quotes the first message below.
+
 | Message | Fix |
 |---|---|
 | `ai.provider would run claude ... set USAJOBS_ALLOW_AI_PROVIDER=claude-cli` | Set that variable where the run happens (your shell, or `~/.usajobs_env` for schedules). |

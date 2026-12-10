@@ -588,9 +588,10 @@ def run_fit_notes(settings: Any, view: Any, output_dir: Path, today: date,
         resumes = load_resume_set(settings.ai_resume, settings.resume_folder, ai)
         provider = provider or make_provider(ai)
     except (ResumeError, FitError) as exc:
-        return {"status": "error", "message": str(exc)}
+        return {"status": "error", "message": str(exc), "postings": len(picked)}
     except Exception as exc:  # noqa: BLE001
-        return {"status": "error", "message": f"fit notes could not start ({type(exc).__name__})"}
+        return {"status": "error", "message": f"fit notes could not start ({type(exc).__name__})",
+                "postings": len(picked)}
 
     label = provider_label(provider, ai)
     cache = load_cache(settings.reports_dir / FIT_CACHE_NAME, today)
@@ -647,8 +648,10 @@ def run_fit_notes(settings: Any, view: Any, output_dir: Path, today: date,
     title = settings.config["report"]["title"]
     (output_dir / FIT_NOTES_NAME).write_text(render_markdown(notes, failures, title, today), encoding="utf-8")
     status = "ok" if not failures else ("partial" if notes else "error")
+    # "postings" counts every posting picked for a note: a fatal error stops asking, so
+    # notes + failed can be fewer.
     outcome: dict[str, Any] = {"status": status, "notes": len(notes), "from_cache": from_cache,
-                               "failed": len(failures), "file": FIT_NOTES_NAME}
+                               "failed": len(failures), "postings": len(picked), "file": FIT_NOTES_NAME}
     if retried:
         # Postings whose first answer couldn't be read; each answer is in a raw file.
         outcome["retried"] = retried

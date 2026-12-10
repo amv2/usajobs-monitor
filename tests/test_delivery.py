@@ -9,6 +9,7 @@ import socket
 import ssl
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from email import policy
 from email.parser import BytesParser
 from unittest.mock import Mock, patch
@@ -17,7 +18,7 @@ import zipfile
 
 from usajobs_monitor import delivery, runner
 from usajobs_monitor.config import ConfigError, Settings, validate_config
-from usajobs_monitor.digest import ATTACHMENT_TYPES
+from usajobs_monitor.digest import ATTACHMENT_TYPES, build_digest
 
 MINIMAL = {"search": {"locations": ["Arlington, Virginia"], "target_role_keywords": ["budget analyst"]}}
 SECRET = "app-password-secret"
@@ -541,6 +542,171 @@ class WebhookTests(DeliveryFixture):
         self.assertEqual(rows["slack"], "ready")
         self.assertIn("USAJOBS_DISCORD_WEBHOOK_URL", rows["discord"])
         self.assertIn("USAJOBS_NTFY_TOPIC", rows["ntfy"])
+
+
+SIGNED_OUT = ("ai.provider claude-cli is not signed in (or its sign-in expired); run 'claude auth login' in a "
+              "terminal on this computer")
+
+
+class ProblemLineTests(DeliveryFixture):
+    """Fit notes that could not be written, and the run's warnings, open every message."""
+
+    def previews(self):
+        """The email's text and HTML bodies and each chat payload's text, from a dry run."""
+        self.assertEqual(self.deliver(dry_run=True)["status"], "preview")
+        folder = self.run_dir / "delivery-preview"
+        email = BytesParser(policy=policy.default).parsebytes((folder / "email.eml").read_bytes())
+        return {"text": email.get_body(preferencelist=("plain",)).get_content(),
+                "html": email.get_body(preferencelist=("html",)).get_content(),
+                "discord": json.loads((folder / "discord.json").read_text())["content"],
+                "slack": json.loads((folder / "slack.json").read_text())["text"],
+                "ntfy": json.loads((folder / "ntfy.json").read_text())["message"]}
+
+    def test_failed_fit_notes_and_warnings_lead_every_channel(self):
+        self.summary.update(
+            fit_notes={"status": "partial", "notes": 1, "from_cache": 1, "failed": 1, "postings": 8,
+                       "message": SIGNED_OUT},
+            search_warnings=[f"Fit notes: {SIGNED_OUT}",
+                             "'budget analyst' (Arlington, Virginia): fetched 500 of 900 results (page cap 5)"])
+        self.write_summary()
+        for channel, body in self.previews().items():
+            with self.subTest(channel=channel):
+                self.assertIn("Fit notes: 7 of 8 could not be written (ai.provider claude-cli is not signed in",
+                              body.replace("&#x27;", "'"))
+                self.assertIn("claude auth login", body.replace("&#x27;", "'"))
+                self.assertIn("1 warning: 'budget analyst' (Arlington, Virginia): fetched 500 of 900 results "
+                              "(page cap 5).", body.replace("&#x27;", "'"))
+                # Said once: the fit-note warning is not repeated as a second warning.
+                self.assertEqual(body.count("not signed in"), 1)
+                self.assertLess(body.index("could not be written"), body.index("Reviewed 270 jobs"))
+
+    def test_a_clean_run_has_no_problem_lines(self):
+        self.summary.update(fit_notes={"status": "ok", "notes": 3, "from_cache": 0, "failed": 0, "postings": 3},
+                            search_warnings=[])
+        self.write_summary()
+        for channel, body in self.previews().items():
+            with self.subTest(channel=channel):
+                self.assertNotIn("Fit notes", body)
+                self.assertNotIn("warning", body)
+
+    def test_fit_note_counts(self):
+        manifest = {"status": "ok", "run_id": "run"}
+        finished = datetime(2026, 12, 10, 17, tzinfo=timezone.utc)
+
+        def first(fit, warnings=()):
+            summary = {**self.summary, "fit_notes": fit, "search_warnings": list(warnings)}
+            return build_digest(manifest, summary, finished).paragraphs[0]
+        # Nothing could start: every posting is counted, with the reason.
+        self.assertEqual(first({"status": "error", "message": "set ai.resume to your resume file", "postings": 4}),
+                         "Fit notes: 4 of 4 could not be written (set ai.resume to your resume file).")
+        # A summary written before "postings" was recorded counts the failures it knows.
+        self.assertEqual(first({"status": "partial", "notes": 2, "failed": 3, "message": "x"}),
+                         "Fit notes: 3 could not be written (x).")
+        self.assertEqual(first({"status": "error"}), "Fit notes could not be written.")
+        # Skipped notes are already a warning, so they are said once, as a warning.
+        skipped = "Fit notes: ai.send_resume is not true, so the resume was not sent"
+        self.assertEqual(first({"status": "skipped", "message": "ai.send_resume is not true"}, [skipped]),
+                         f"1 warning: {skipped}.")
+        # A note that needed a second try was still written.
+        self.assertEqual(first({"status": "ok", "notes": 2, "retried": 1, "postings": 2}),
+                         "Reviewed 270 jobs across 105 searches.")
+
+    def test_warnings_are_counted_shortened_and_lose_folder_paths(self):
+        self.summary.update(incomplete=True, failed_searches=["'budget' (Remote)"], search_warnings=[
+            "Incomplete run: 1 search failed after retries ('budget' (Remote)). Postings only those searches find "
+            "are missing from this run, and nothing is reported as dropped. The next run searches them again.",
+            "Fit notes: ai.resume: /Users/someone/Library/CloudStorage/resumes/final resume.pdf was not found " + "x " * 200,
+            "Second warning."])
+        self.write_summary()
+        body = self.previews()["text"]
+        self.assertIn("2 warnings. The first: Fit notes: ai.resume: final resume.pdf was not found x x", body)
+        self.assertIn("… The rest are in usajobs_last_run.json.", body)
+        self.assertNotIn("/Users/someone", body)
+        self.assertNotIn("Second warning", body)
+        # The incomplete run keeps its own paragraph and is not counted again.
+        self.assertEqual(body.count("Incomplete run"), 1)
+
+
+class HideFitLevelsTests(DeliveryFixture):
+    """delivery.hide_fit_levels leaves postings out of the message lists, never out of the counts or reports."""
+
+    def setUp(self):
+        super().setUp()
+        base = self.summary["matches"][0]
+        levels = ["Strong", "Unlikely", "Unlikely", "Stretch", "", "Unlikely"]
+        matches = [{**base, "title": f"Match {i}", "ai_level": level, "url": f"https://www.usajobs.gov/job/{100 + i}"}
+                   for i, level in enumerate(levels)]
+        matches[5]["your_status"] = "Watching"  # a decision you recorded keeps it listed
+        near = [{**base, "title": f"Near {i}", "ai_level": level, "flags": ["NEW"], "exclusion_reasons": ["Pay"],
+                 "url": f"https://www.usajobs.gov/job/{200 + i}"}
+                for i, level in enumerate(["Possible", "Unlikely", "Unlikely", "Stretch", "Unlikely"])]
+        self.summary.update(matches=matches, matches_after_final_filters=6, near_misses_reported=9,
+                            top_near_misses=near, watch_list_count=1, closing_soon=2,
+                            watch_list=[{**base, "title": "Watch 0", "ai_level": "Unlikely"}],
+                            closing_soon_jobs=[{**matches[1], "list": "match", "days_left": 1},
+                                               {**matches[0], "list": "match", "days_left": 2}])
+        self.write_summary()
+
+    def preview(self, **options):
+        self.set_delivery({**self.channels, "near_misses": "all", **options})
+        self.assertEqual(self.deliver(dry_run=True)["status"], "preview")
+        return BytesParser(policy=policy.default).parsebytes(
+            (self.run_dir / "delivery-preview" / "email.eml").read_bytes())
+
+    def body(self, **options):
+        message = self.preview(**options)
+        return str(message["Subject"]), message.get_body(preferencelist=("plain",)).get_content()
+
+    def test_default_lists_every_level(self):
+        _, body = self.body()
+        for title in ("Match 1", "Match 3", "Near 1", "Watch 0"):
+            self.assertIn(title, body)
+        self.assertNotIn("not shown", body)
+
+    def test_hidden_levels_are_counted_and_subject_stays_true(self):
+        before = (self.run_dir / runner.SUMMARY).read_bytes()
+        default_subject, _ = self.body()
+        subject, body = self.body(hide_fit_levels=["stretch", "unlikely"])
+        self.assertEqual(subject, default_subject)
+        self.assertIn("6 matches · 1 watch · 9 near misses · 2 closing soon", subject)
+        self.assertIn("Matches: 6.", body)
+        for shown in ("Match 0", "Match 4", "Match 5", "Near 0"):
+            self.assertIn(shown, body)
+        for hidden in ("Match 1", "Match 2", "Match 3", "Near 1", "Near 4", "Watch 0"):
+            self.assertNotIn(hidden, body)
+        closing = body[body.index("CLOSING SOON"):body.index("MATCHES")]
+        self.assertIn("Match 0", closing)
+        self.assertIn("1 unlikely fit not shown (see the reports).", closing)
+        self.assertIn("1 stretch and 2 unlikely fits not shown (see the reports).", body)
+        self.assertIn("1 unlikely fit not shown (see the reports).", body[body.index("WATCH LIST"):])
+        # 9 near misses: 1 listed, 4 hidden from the top five, 4 more beyond them.
+        near = body[body.index("NEAR MISSES"):]
+        self.assertIn("4 more in the reports.\r\n1 stretch and 3 unlikely fits not shown (see the reports).", near)
+        # The run summary and the attached reports are untouched.
+        self.assertEqual((self.run_dir / runner.SUMMARY).read_bytes(), before)
+        attached = sorted(part.get_content() for part in self.preview().iter_attachments())
+        self.assertEqual(attached, sorted((self.run_dir / name).read_bytes() for name in OFFICE_REPORTS))
+
+    def test_chat_and_new_near_misses_follow_the_setting(self):
+        self.set_delivery({"discord": {}, "hide_fit_levels": ["unlikely"]})
+        self.deliver()
+        content = json.loads(self.http.call_args.args[0].data)["content"]
+        self.assertNotIn("Match 2", content)
+        self.assertIn("Match 3", content)
+        self.assertIn("3 unlikely fits not shown (see the reports).", content)  # new near misses
+        self.assertIn("1 unlikely fit not shown (see the reports).", content)
+
+    def test_a_section_with_every_posting_hidden_keeps_its_count(self):
+        self.summary["matches"] = [dict(m, ai_level="Unlikely", your_status="") for m in self.summary["matches"]]
+        self.summary["closing_soon_jobs"] = []
+        self.write_summary()
+        _, body = self.body(hide_fit_levels=["unlikely"])
+        self.assertIn("MATCHES\r\n6 unlikely fits not shown (see the reports).", body)
+
+    def test_setting_is_checked(self):
+        for value in (["Unlikely"], ["maybe"], "unlikely", [1]):
+            with self.subTest(value=value), self.assertRaises(ConfigError):
+                self.set_delivery({**self.channels, "hide_fit_levels": value})
 
 
 class RunnerDeliveryTests(DeliveryFixture):

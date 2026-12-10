@@ -14,7 +14,7 @@ import threading
 import unittest
 from unittest import mock
 
-from usajobs_monitor import fit, resume_choice, resume_text
+from usajobs_monitor import config as config_module, fit, resume_choice, resume_text
 from usajobs_monitor.config import ConfigError, load_settings, validate_config
 from usajobs_monitor.fit import FitError
 from usajobs_monitor.review import review_job
@@ -382,6 +382,8 @@ class FitNoteTests(unittest.TestCase):
                                     provider)
         self.assertEqual((outcome["status"], outcome["failed"], len(provider.calls)), ("error", 1, 1))
         self.assertEqual(outcome["message"], "the Claude API rejected the API key")
+        # Both postings count as not written, though only one was asked about.
+        self.assertEqual((outcome["notes"], outcome["postings"]), (0, 2))
 
     def test_unexpected_provider_error_is_contained(self):
         provider = FakeProvider(error=KeyError("resume text that must not leak"))
@@ -655,6 +657,25 @@ class RankedRunTests(unittest.TestCase):
         self.assertFalse(config["ai"]["rank"])
         _, warnings = validate_config({**BASE, "ai": {"rank": True}})
         self.assertTrue(any("ai.rank" in w for w in warnings))
+
+    def test_hide_fit_levels_takes_the_fit_levels_and_warns_without_fit_notes(self):
+        self.assertEqual(config_module.AI_FIT_LEVELS, fit.FIT_LEVELS)
+        config, warnings = validate_config(BASE)
+        self.assertEqual((config["delivery"]["hide_fit_levels"], warnings), ([], []))
+        config, warnings = validate_config({**BASE, "delivery": {"hide_fit_levels": ["stretch", "unlikely"]}})
+        self.assertEqual(config["delivery"]["hide_fit_levels"], ["stretch", "unlikely"])
+        self.assertEqual(warnings, ["delivery.hide_fit_levels: postings get a fit level only with ai.fit_notes = true; "
+                                    "messages list every posting until then"])
+        _, warnings = validate_config({**BASE, "delivery": {"hide_fit_levels": ["unlikely"]},
+                                       "ai": {"fit_notes": True, "send_resume": True}})
+        self.assertFalse(any("hide_fit_levels" in w for w in warnings))
+        for value, error in ((["unlikely", "Unlikely"], 'delivery.hide_fit_levels[1]: expected one of "strong", '
+                                                        '"possible", "stretch", "unlikely"'),
+                             ("unlikely", "delivery.hide_fit_levels: expected a list of strings, not a single string"),
+                             ([3], "delivery.hide_fit_levels[0]: expected a string")):
+            with self.subTest(value=value), self.assertRaises(ConfigError) as caught:
+                validate_config({**BASE, "delivery": {"hide_fit_levels": value}})
+            self.assertEqual(caught.exception.errors, [error])
 
 
 class ProviderTests(unittest.TestCase):

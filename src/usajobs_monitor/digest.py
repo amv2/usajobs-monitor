@@ -11,6 +11,8 @@ import hashlib
 import html
 import os
 import re
+from collections import Counter
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from email import policy
@@ -19,9 +21,9 @@ from email.utils import format_datetime
 from urllib.parse import urlsplit, urlunsplit
 
 from .config import CLOSING_SOON_DAYS
-from .reports import CSV_NAME, EXCEL_NAME, HTML_NAME, HTML_STYLE, REPORT_LABELS, WORD_NAME
-from .tracking import (ACTIVE_STATUSES, STALE_DAYS, STILL_LISTED, application_text, baseline_text, closes_in_text,
-                       incomplete_text, iso_date)
+from .reports import CSV_NAME, EXCEL_NAME, HTML_NAME, HTML_STYLE, REPORT_LABELS, SUMMARY_NAME, WORD_NAME, shorten
+from .tracking import (ACTIVE_STATUSES, FIT_LABELS, STALE_DAYS, STILL_LISTED, application_text, baseline_text,
+                       closes_in_text, incomplete_text, iso_date)
 
 # File name -> (MIME type, the ZIP member an Office file must contain, or "").
 ATTACHMENT_TYPES = {
@@ -217,8 +219,69 @@ def _excluded_section(heading: str, entries: list[dict]) -> Section:
     return section
 
 
+NOTICE_CHARS = 160
+# A folder path up to its last part: "/Users/me/resumes/a.pdf" -> "a.pdf".
+FOLDERS = re.compile(r"(?<![\w.:/\\])(?:~|[A-Za-z]:)?[/\\](?:[^\s/\\]+[/\\])+(?=[^\s/\\])")
+
+
+def _notice(value: object) -> str:
+    """A recorded message cut to one short sentence, without the folders in any path."""
+    value = shorten(FOLDERS.sub("", text(value, "")), NOTICE_CHARS)
+    return value if not value or value.endswith((".", "…", "?", "!")) else value + "."
+
+
+def _fit_notes_line(fit: object) -> str:
+    """One line when fit notes could not be written for some or all postings, else empty."""
+    if not isinstance(fit, dict) or fit.get("status") not in ("partial", "error"):
+        return ""
+    written, failed, postings = count(fit.get("notes")), count(fit.get("failed")), count(fit.get("postings"))
+    if postings > written:
+        line = f"Fit notes: {postings - written} of {postings} could not be written"
+    elif failed:  # a summary from before "postings" was recorded
+        line = f"Fit notes: {failed} could not be written"
+    else:
+        line = "Fit notes could not be written"
+    reason = _notice(fit.get("message")).removesuffix(".")
+    return line + (f" ({reason})." if reason else ".")
+
+
+def _warnings_line(summary: dict, skip: tuple[str, ...]) -> str:
+    """How many warnings the run recorded and the first one, leaving out any said elsewhere."""
+    warnings = summary.get("search_warnings")
+    warnings = [text(w, "") for w in warnings if isinstance(w, str)] if isinstance(warnings, list) else []
+    warnings = [w for w in warnings if w and not (skip and w.startswith(skip))]
+    if not warnings:
+        return ""
+    if len(warnings) == 1:
+        return f"1 warning: {_notice(warnings[0])}"
+    return f"{len(warnings)} warnings. The first: {_notice(warnings[0])} The rest are in {SUMMARY_NAME}."
+
+
+def _hidden(entry: dict, levels: Collection[str]) -> bool:
+    """Left out of the message for its AI fit level. A posting you recorded a decision for always shows."""
+    return bool(levels) and text(entry.get("ai_level"), "").lower() in levels and not entry.get("your_status")
+
+
+def _hidden_line(entries: list[dict], levels: Collection[str]) -> str:
+    """'4 unlikely fits not shown (see the reports).' for the entries ``_hidden`` leaves out."""
+    counts = Counter(text(e.get("ai_level"), "").lower() for e in entries if _hidden(e, levels))
+    if not counts:
+        return ""
+    parts = [f"{counts[level]} {level}" for level in FIT_LABELS if counts[level]]
+    listed = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+    return f"{listed} {'fit' if sum(counts.values()) == 1 else 'fits'} not shown (see the reports)."
+
+
+def _shown(entries: list[dict], levels: Collection[str]) -> tuple[list[dict], list[str]]:
+    """The entries to list, and the line counting those left out by fit level (if any)."""
+    line = _hidden_line(entries, levels)
+    return [e for e in entries if not _hidden(e, levels)], [line] if line else []
+
+
 def build_digest(manifest: dict, summary: dict, finished: datetime, *, max_items: int = 5,
-                 near_misses: str = "new", preview: bool = False) -> Digest:
+                 near_misses: str = "new", hide_fit_levels: Collection[str] = (), preview: bool = False) -> Digest:
+    """The message for one run. Postings rated at a level in ``hide_fit_levels`` are left
+    out of the lists, with a count line; the subject and counts still include them."""
     day = finished.date().isoformat()
     sections: list[Section] = []
     if manifest["status"] == "error":
@@ -246,7 +309,12 @@ def build_digest(manifest: dict, summary: dict, finished: datetime, *, max_items
         failed = [text(f) for f in failed] if summary.get("incomplete") is True and isinstance(failed, list) else []
         if failed:
             subject += " · incomplete"
-        paragraphs = [
+        # Problems lead: fit notes that could not be written, then the run's warnings,
+        # less any already said below.
+        fit_line = _fit_notes_line(summary.get("fit_notes"))
+        skip = (("Fit notes: ",) if fit_line else ()) + (("Incomplete run:",) if failed else ())
+        paragraphs = [line for line in (fit_line, _warnings_line(summary, skip)) if line]
+        paragraphs += [
             f"Reviewed {summary['jobs_reviewed']} jobs across {summary['usajobs_searches']} searches.",
             f"Matches: {matches}. Target-agency matches: {summary['target_agency_matches']}. "
             + (f"{watch_label}: {watch_count}. " if watch_count or watch_label != "Watch list" else "")
@@ -276,36 +344,51 @@ def build_digest(manifest: dict, summary: dict, finished: datetime, *, max_items
         else:
             paragraphs.append("Review eligibility and deadlines before applying.")
 
+        # Each list leaves out the fit levels in hide_fit_levels and says how many it left out.
+        levels = frozenset(hide_fit_levels)
         # Deadlines lead, uncapped by max_items, so a posting low in its list still shows.
         if closing:
+            shown, hidden = _shown(closing, levels)
             section = Section(CLOSING_SOON_HEADING,
-                              [_closing_item(e, watch_label) for e in closing[:CLOSING_SOON_LIMIT]])
-            if len(closing) > CLOSING_SOON_LIMIT:
-                section.lines.append(f"{len(closing) - CLOSING_SOON_LIMIT} more in the reports.")
+                              [_closing_item(e, watch_label) for e in shown[:CLOSING_SOON_LIMIT]])
+            if len(shown) > CLOSING_SOON_LIMIT:
+                section.lines.append(f"{len(shown) - CLOSING_SOON_LIMIT} more in the reports.")
+            section.lines += hidden
             sections.append(section)
         entries = _entries(summary, "matches")
         if entries:
-            section = Section("Matches", [_item(e) for e in entries[:max_items]])
-            if len(entries) > max_items:
-                section.lines.append(f"{len(entries) - max_items} more in the reports.")
+            shown, hidden = _shown(entries, levels)
+            section = Section("Matches", [_item(e) for e in shown[:max_items]])
+            if len(shown) > max_items:
+                section.lines.append(f"{len(shown) - max_items} more in the reports.")
+            section.lines += hidden
             sections.append(section)
         watch = _entries(summary, "watch_list")
         if watch:
-            sections.append(_excluded_section(f"{watch_label} (fails only the pay rule)", watch[:max_items]))
+            shown, hidden = _shown(watch, levels)
+            section = _excluded_section(f"{watch_label} (fails only the pay rule)", shown[:max_items])
+            section.lines += hidden
+            sections.append(section)
         near = _entries(summary, "top_near_misses")
         if near_misses == "all":
             if near:
                 ranked = isinstance(summary.get("fit_notes"), dict) and summary["fit_notes"].get("ranked") is True
+                shown, hidden = _shown(near, levels)
                 section = _excluded_section("Near misses (best AI fit first)" if ranked else "Near misses",
-                                            near[:max_items])
-                more = count(summary.get("near_misses_reported")) - len(section.items)
+                                            shown[:max_items])
+                # The summary keeps only the top near misses; the rest are counted here.
+                more = count(summary.get("near_misses_reported")) - len(section.items) - (len(near) - len(shown))
                 if more > 0:
                     section.lines.append(f"{more} more in the reports.")
+                section.lines += hidden
                 sections.append(section)
         else:
             new_near = [e for e in near if isinstance(e.get("flags"), list) and "NEW" in e["flags"]]
             if new_near:
-                sections.append(_excluded_section("New near misses", new_near[:max_items]))
+                shown, hidden = _shown(new_near, levels)
+                section = _excluded_section("New near misses", shown[:max_items])
+                section.lines += hidden
+                sections.append(section)
         dropped = _entries(summary, "dropped_since_last_run")
         if dropped:
             sections.append(Section("Dropped since last run", lines=[
