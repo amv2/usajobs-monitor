@@ -14,6 +14,7 @@ from usajobs_monitor.config import (
     DEFAULT_SCORING,
     DEFAULT_TEMPORARY_TERMS,
     ConfigError,
+    current_salary,
     load_settings,
     resolve_credentials,
     validate_config,
@@ -86,6 +87,19 @@ class ValidationTests(unittest.TestCase):
             'eligibility.service: expected one of "competitive", "excepted", "none"',
         ]))
 
+    def test_current_salary_is_optional_and_positive(self):
+        config, _ = validate_config(MINIMAL)
+        self.assertIsNone(config["profile"]["current_salary"])
+        self.assertIsNone(current_salary(config))
+        config, _ = validate_config({**MINIMAL, "profile": {"current_salary": 120000}})
+        self.assertEqual(current_salary(config), 120000)
+        for bad, message in ((0, "expected your annual salary in dollars, above 0"), (-5, "must not be negative"),
+                             ("120,000", "expected a number"), (True, "expected a number")):
+            with self.subTest(value=bad):
+                errors = self.errors({**MINIMAL, "profile": {"current_salary": bad}})
+                self.assertEqual(len(errors), 1, errors)
+                self.assertTrue(errors[0].startswith(f"profile.current_salary: {message}"), errors)
+
     def test_unknown_keys_warn(self):
         _, warnings = validate_config({**MINIMAL, "filtres": {}, "search": {**MINIMAL["search"], "radius": 5}})
         self.assertIn("filtres: unknown setting, ignored", warnings)
@@ -124,7 +138,8 @@ class ValidationTests(unittest.TestCase):
         }
         config, warnings = validate_config(raw)
         self.assertEqual(config["paths"]["resume_folder"], "/tmp/resumes")
-        self.assertEqual(config["profile"], {"current_agency": "Example Agency", "current_agency_terms": ["EXA"]})
+        self.assertEqual(config["profile"], {"current_agency": "Example Agency", "current_agency_terms": ["EXA"],
+                                             "current_salary": None})
         self.assertNotIn("current_agency_terms", config["filters"])
         self.assertEqual(config["filters"]["temporary_terms"], [" nte "])
         # Each old key still works, with a deprecation warning naming its new home and the removal release.

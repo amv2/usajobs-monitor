@@ -19,7 +19,7 @@ from email.utils import format_datetime
 from urllib.parse import urlsplit, urlunsplit
 
 from .config import CLOSING_SOON_DAYS
-from .reports import CSV_NAME, EXCEL_NAME, HTML_NAME, HTML_STYLE, REPORT_LABELS, WORD_NAME
+from .reports import CSV_NAME, EXCEL_NAME, HTML_NAME, HTML_STYLE, REPORT_LABELS, WORD_NAME, source_credit
 from .tracking import (ACTIVE_STATUSES, STALE_DAYS, STILL_LISTED, application_text, baseline_text, closes_in_text,
                        incomplete_text, iso_date)
 
@@ -333,6 +333,8 @@ def plain_text(digest: Digest, note: str = "") -> str:
             if item.url:
                 lines.append(item.url)
         lines.extend(section.lines)
+    if digest.ok:
+        lines.extend(["", source_credit(digest.finished.date())])
     lines.extend(["", f"Run: {digest.run_id}"])
     return "\n".join(lines) + "\n"
 
@@ -359,6 +361,8 @@ def html_text(digest: Digest, note: str = "") -> str:
                              f'href="{esc(item.url, quote=True)}">View announcement</a></p>')
             parts.append("</div>")
         parts.extend(f'<p style="{style["fact"]}">{esc(line)}</p>' for line in section.lines)
+    if digest.ok:
+        parts.append(f'<p style="{style["muted"]};margin-top:16px">{esc(source_credit(digest.finished.date()))}</p>')
     parts.append(f'<p style="{style["muted"]}">Run: {esc(digest.run_id)}</p></div></body></html>')
     return "".join(parts)
 

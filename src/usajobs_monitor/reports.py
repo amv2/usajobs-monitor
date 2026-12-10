@@ -6,23 +6,28 @@ import csv
 import html
 import io
 import re
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
 from .jobs import (
     agency_display,
     as_text,
+    close_date,
+    day_of,
     grade_display,
     job_id,
     job_url,
     location_display,
     occupational_series_display,
+    open_date,
     pay_plan_display,
     promotion_potential_display,
     salary_display,
+    salary_lower,
+    salary_upper,
 )
-from .config import target_label
+from .config import current_salary, target_label
 from .presets import preset_labels
 from .reasons import code_of
 from .review import SENIOR_EXECUTIVE_PAY_PLANS, ReviewResult, applicant_label, target_agency_hit
@@ -48,12 +53,18 @@ def format_timestamp(moment: datetime) -> str:
 
 
 def resume_note(resumes: list[Path], rated: int = 0) -> str:
-    if rated:
-        return (f"Resumes: the AI compared your resume{'s' if len(resumes) > 1 else ''} with {rated} posting{'s' if rated != 1 else ''}; "
-                "see AI fit on each job and the fit notes.")
-    if not resumes:
-        return "Resumes: none found in the configured folder."
-    return f"Resumes: {len(resumes)} on file. They are listed for reference and are not scored against postings."
+    """How many postings the AI compared with your resume, or "" when it compared none."""
+    if not rated:
+        return ""
+    return (f"Resumes: the AI compared your resume{'s' if len(resumes) > 1 else ''} with {rated} posting{'s' if rated != 1 else ''}; "
+            "see AI fit on each job and the fit notes.")
+
+
+def source_credit(day: date) -> str:
+    """The credit OPM's USAJOBS API terms encourage: USAJOBS as the source, the day the data was
+    retrieved, and that this tool isn't endorsed by OPM. Each listed job links to its announcement."""
+    return (f"Source: USAJOBS (usajobs.gov), retrieved {day:%B} {day.day}, {day.year}. "
+            "Not affiliated with or endorsed by OPM or USAJOBS.")
 
 
 def resume_pdfs(folder: Path | None) -> list[Path]:
@@ -65,6 +76,30 @@ def resume_pdfs(folder: Path | None) -> list[Path]:
 
 def _money(value: Any) -> str:
     return f"${float(value or 0):,.0f}"
+
+
+def annual_pay(job: dict[str, Any]) -> list[int | None]:
+    """The lowest and highest posted pay, annualized, in whole dollars; None when not posted."""
+    return [None if amount is None else round(amount) for amount in (salary_lower(job), salary_upper(job))]
+
+
+def pay_raise(job: dict[str, Any], current_pay: float | None) -> tuple[int, float] | None:
+    """The raise at the posting's top pay over ``current_pay``: whole dollars, and a share of
+    your pay (0.096 is 9.6%). Negative when the posting pays less. None when either is unknown."""
+    upper = salary_upper(job)
+    if not current_pay or upper is None:
+        return None
+    return round(upper - current_pay), round((upper - current_pay) / current_pay, 4)
+
+
+def raise_text(job: dict[str, Any], current_pay: float | None) -> str:
+    """'+$12,500 (+9.6%)', or "" when there is nothing to compare."""
+    found = pay_raise(job, current_pay)
+    if found is None:
+        return ""
+    dollars, share = found
+    sign = "-" if dollars < 0 else "+"
+    return f"{sign}${abs(dollars):,} ({sign}{abs(share):.1%})"
 
 
 def _series_list(codes: list[str]) -> str:
@@ -158,7 +193,8 @@ def active_filters_text(config: dict[str, Any], decisions_name: str) -> list[str
     return lines
 
 
-def add_job_paragraph(doc: Any, result: ReviewResult, view: RunView, *, reason: str = "", show_score: bool = False) -> None:
+def add_job_paragraph(doc: Any, result: ReviewResult, view: RunView, *, reason: str = "", show_score: bool = False,
+                      current_pay: float | None = None) -> None:
     job = result.job
     p = doc.add_paragraph()
     p.add_run(str(job.get("PositionTitle", "Untitled"))).bold = True
@@ -174,6 +210,8 @@ def add_job_paragraph(doc: Any, result: ReviewResult, view: RunView, *, reason: 
     p.add_run(f"\nOccupational series: {occupational_series_display(job)}")
     p.add_run(f"\nLocation: {location_display(job) or 'Not listed'}")
     p.add_run(f"\nSalary: {salary_display(job) or 'Not listed'}")
+    if pay_change := raise_text(job, current_pay):
+        p.add_run(f"\nRaise at max pay: {pay_change}")
     p.add_run(f"\nClose date: {job.get('ApplicationCloseDate', 'Not listed')}")
     if view.your_status(result):
         p.add_run(f"\nYour status: {view.your_status(result)}")
@@ -212,6 +250,7 @@ def write_word(path: Path, results: list[ReviewResult], config: dict[str, Any], 
 
     now = now or datetime.now()
     watch_label = watch_list_label(config)
+    current_pay = current_salary(config)
     target_agencies = [r for r in view.matches if target_agency_hit(r.job, config["search"].get("target_agencies", []))]
     doc = Document()
     section = doc.sections[0]
@@ -245,7 +284,8 @@ def write_word(path: Path, results: list[ReviewResult], config: dict[str, Any], 
         summary.add_run(f"\n{incomplete_text(view.failed_searches)}").bold = True
     if view.hidden:
         summary.add_run(f"\nHidden by your decisions: {len(view.hidden)}")
-    summary.add_run(f"\n{resume_note(resumes, len(view.fits))}")
+    if note := resume_note(resumes, len(view.fits)):
+        summary.add_run(f"\n{note}")
 
     if not view.matches:
         doc.add_paragraph(
@@ -255,7 +295,7 @@ def write_word(path: Path, results: list[ReviewResult], config: dict[str, Any], 
     else:
         doc.add_heading("Top Matches", level=1)
         for result in view.matches[:10]:
-            add_job_paragraph(doc, result, view)
+            add_job_paragraph(doc, result, view, current_pay=current_pay)
 
     if watch_label != "Watch list" or view.watch:
         doc.add_heading(watch_label[:1].upper() + watch_label[1:].replace("watch list", "Watch List"), level=1)
@@ -266,7 +306,7 @@ def write_word(path: Path, results: list[ReviewResult], config: dict[str, Any], 
         if not view.watch:
             doc.add_paragraph("No postings qualified for the watch list in this run.")
         for result in view.watch:
-            add_job_paragraph(doc, result, view, show_score=True)
+            add_job_paragraph(doc, result, view, show_score=True, current_pay=current_pay)
 
     doc.add_heading("Near Misses", level=1)
     doc.add_paragraph(
@@ -275,7 +315,8 @@ def write_word(path: Path, results: list[ReviewResult], config: dict[str, Any], 
     if not view.near:
         doc.add_paragraph("No near-miss postings met the reporting threshold.")
     for result in view.near:
-        add_job_paragraph(doc, result, view, reason=near_miss_reason_text(result), show_score=True)
+        add_job_paragraph(doc, result, view, reason=near_miss_reason_text(result), show_score=True,
+                          current_pay=current_pay)
 
     if view.dropped:
         doc.add_heading("Dropped Since Last Run", level=1)
@@ -291,6 +332,7 @@ def write_word(path: Path, results: list[ReviewResult], config: dict[str, Any], 
 
     doc.add_heading("Active Filters", level=1)
     doc.add_paragraph("\n".join(active_filters_text(config, decisions_name)))
+    doc.add_paragraph().add_run(source_credit(now.date())).italic = True
 
     path.parent.mkdir(parents=True, exist_ok=True)
     doc.save(path)
@@ -303,6 +345,16 @@ EXCEL_HEADERS = [
     "AI Fit", "AI Gaps",
 ]
 EXCEL_WIDTHS = [12, 8, 38, 32, 26, 16, 14, 38, 28, 30, 24, 16, 48, 52, 70, 22, 24, 16, 14, 50]
+# Numbers and dates on the job sheets, so they sort and filter as numbers and dates.
+PAY_COLUMNS = [("Min Annual Pay", 14), ("Max Annual Pay", 14)]
+RAISE_COLUMNS = [("Raise at Max Pay", 14), ("Raise at Max Pay (%)", 12)]
+NUMBER_FORMATS = {"Min Annual Pay": '"$"#,##0', "Max Annual Pay": '"$"#,##0',
+                  "Raise at Max Pay": '+"$"#,##0;-"$"#,##0;"$"0', "Raise at Max Pay (%)": "+0.0%;-0.0%;0.0%",
+                  "Open Date": "yyyy-mm-dd", "Close Date": "yyyy-mm-dd"}
+# The CSV keeps its first columns as they were and adds these at the end.
+CSV_EXTRA_HEADERS = ["Min Annual Pay", "Max Annual Pay", "Open Date", "Close Date (ISO)"]
+# Spreadsheet apps read a cell that starts with one of these as a formula.
+FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 
 def excel_row(status: str, result: ReviewResult, view: RunView, reasons: str) -> list[Any]:
@@ -315,6 +367,45 @@ def excel_row(status: str, result: ReviewResult, view: RunView, reasons: str) ->
         result.eligibility_basis, view.flag_text(result), view.your_status(result), job_id(job),
         view.fit_text(result), view.fit_gap_text(result),
     ]
+
+
+def tracker_columns(current_pay: float | None) -> tuple[list[str], list[int]]:
+    """Headers and widths of the Excel job sheets: ``EXCEL_HEADERS`` with annual pay (and the
+    raise over your current pay, when set) after Salary, and the open date before the close date."""
+    at = EXCEL_HEADERS.index("Salary") + 1
+    extra = PAY_COLUMNS + (RAISE_COLUMNS if current_pay else []) + [("Open Date", 12)]
+    return ([*EXCEL_HEADERS[:at], *(name for name, _ in extra), *EXCEL_HEADERS[at:]],
+            [*EXCEL_WIDTHS[:at], *(width for _, width in extra), *EXCEL_WIDTHS[at:]])
+
+
+def tracker_row(status: str, result: ReviewResult, view: RunView, reasons: str,
+                current_pay: float | None = None) -> list[Any]:
+    """``excel_row`` laid out as ``tracker_columns``, with pay as numbers and dates as dates.
+    A close date that isn't a date stays as posted."""
+    job = result.job
+    row = excel_row(status, result, view, reasons)
+    closes = EXCEL_HEADERS.index("Close Date")
+    row[closes] = close_date(job) or row[closes]
+    extra: list[Any] = annual_pay(job)
+    if current_pay:
+        extra += pay_raise(job, current_pay) or (None, None)
+    at = EXCEL_HEADERS.index("Salary") + 1
+    return [*row[:at], *extra, open_date(job), *row[at:]]
+
+
+def _keep_text(ws: Any) -> None:
+    """Store every string on the sheet as text, never as a formula.
+
+    openpyxl writes a string that starts with "=" as a live formula, and Excel turns a text cell
+    that starts with + - or @ into one when it is edited. Such cells are stored as plain strings
+    with Excel's quote prefix (what typing a leading apostrophe does), so they show exactly as
+    written and stay text."""
+    for row in ws.iter_rows():
+        for cell in row:
+            if isinstance(cell.value, str):
+                cell.data_type = "s"  # not "f" (formula) or "e" (an error code such as "#N/A")
+                if cell.value.startswith(FORMULA_PREFIXES):
+                    cell.quotePrefix = True
 
 
 def add_sheet(wb: Any, title: str, color: str, rows: list[list[Any]], headers: list[str] = EXCEL_HEADERS,
@@ -334,10 +425,15 @@ def add_sheet(wb: Any, title: str, color: str, rows: list[list[Any]], headers: l
     for row in ws.iter_rows(min_row=2):
         for cell in row:
             cell.alignment = Alignment(wrap_text=True, vertical="top")
+    for index, header in enumerate(headers, start=1):
+        if header in NUMBER_FORMATS:
+            for (cell,) in ws.iter_rows(min_row=2, min_col=index, max_col=index):
+                cell.number_format = NUMBER_FORMATS[header]
     for index, width in enumerate(widths, start=1):
         ws.column_dimensions[get_column_letter(index)].width = width
     ws.freeze_panes = "A2"
     ws.auto_filter.ref = ws.dimensions
+    _keep_text(ws)
 
 
 APPLICATION_HEADERS = ["Status", "Title", "Agency", "Applied On", "Days Since Applied", "Last Update",
@@ -358,19 +454,27 @@ def write_excel(path: Path, results: list[ReviewResult], config: dict[str, Any],
 
     now = now or datetime.now()
     wb = Workbook()
+    current_pay = current_salary(config)
+    headers, widths = tracker_columns(current_pay)
 
     def status(r: ReviewResult) -> str:
         # Near misses have their own sheet; on the Tracker sheet they stay with the excluded postings.
         label = list_status(r, view)
         return "Excluded" if label == "Near Miss" else label
 
+    def row(label: str, r: ReviewResult, reasons: str) -> list[Any]:
+        return tracker_row(label, r, view, reasons, current_pay)
+
     order = {"Match": 0, "Watch": 1, "Excluded": 2, "Hidden": 3}
     tracker = sorted(results, key=lambda r: (order[status(r)], -r.score, str(r.job.get("PositionTitle", ""))))
-    add_sheet(wb, "Tracker", "1F4E78", [excel_row(status(r), r, view, "; ".join(r.reasons)) for r in tracker], first=True)
-    add_sheet(wb, "Watch List", "C55A11", [excel_row("Watch", r, view, "; ".join(r.reasons)) for r in view.watch])
-    add_sheet(wb, "Near Misses", "8064A2", [excel_row("Near Miss", r, view, near_miss_reason_text(r)) for r in view.near])
+    add_sheet(wb, "Tracker", "1F4E78", [row(status(r), r, "; ".join(r.reasons)) for r in tracker], headers, widths,
+              first=True)
+    add_sheet(wb, "Watch List", "C55A11", [row("Watch", r, "; ".join(r.reasons)) for r in view.watch], headers, widths)
+    add_sheet(wb, "Near Misses", "8064A2", [row("Near Miss", r, near_miss_reason_text(r)) for r in view.near],
+              headers, widths)
     add_sheet(wb, "Dropped", "7F7F7F",
-              [[e["title"], e["agency"], e["list"], e["close_date"], e["reason"], e["url"], e["control_number"]] for e in view.dropped],
+              [[e["title"], e["agency"], e["list"], day_of(e["close_date"]) or e["close_date"], e["reason"], e["url"],
+                e["control_number"]] for e in view.dropped],
               headers=["Title", "Agency", "Was On", "Close Date", "Reason", "USAJOBS URL", "Control Number"],
               widths=[38, 32, 14, 16, 18, 48, 16])
     if view.applications:
@@ -379,6 +483,7 @@ def write_excel(path: Path, results: list[ReviewResult], config: dict[str, Any],
                   headers=APPLICATION_HEADERS, widths=APPLICATION_WIDTHS)
 
     summary = wb.create_sheet("Summary")
+    note = resume_note(resumes, len(view.fits))
     summary_rows = [
         ("Report", config["report"]["title"]),
         ("Refreshed", now.isoformat(timespec="seconds")),
@@ -393,13 +498,14 @@ def write_excel(path: Path, results: list[ReviewResult], config: dict[str, Any],
         *([("Incomplete run", incomplete_text(view.failed_searches))] if view.failed_searches else []),
         ("Hidden by your decisions", len(view.hidden)),
         *([("Applications in progress", len(view.active_applications()))] if view.applications else []),
-        ("Resumes", resume_note(resumes, len(view.fits))),
+        *([("Resumes", note)] if note else []),
         ("Salary rule", f"Upper salary must exceed {_money(config['filters'].get('salary_upper_must_exceed'))}"),
         *([("Pay target", target_label(config))] if target_label(config) else []),
         ("Your decisions file", str(decisions_path)),
     ]
-    for row in summary_rows:
-        summary.append(row)
+    for fact in summary_rows:
+        summary.append(fact)
+    _keep_text(summary)
     summary.column_dimensions["A"].width = 34
     summary.column_dimensions["B"].width = 90
 
@@ -464,10 +570,15 @@ def list_status(result: ReviewResult, view: RunView) -> str:
 
 
 def _csv_cell(value: Any) -> Any:
-    # Spreadsheet apps run cells that start with these characters as formulas.
-    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+    if isinstance(value, str) and value.startswith(FORMULA_PREFIXES):
         return "'" + value
     return value
+
+
+def csv_extra(job: dict[str, Any]) -> list[Any]:
+    """The ``CSV_EXTRA_HEADERS`` values: annual pay in whole dollars, and dates as YYYY-MM-DD."""
+    days = [open_date(job), close_date(job)]
+    return [*annual_pay(job), *(day.isoformat() if day else "" for day in days)]
 
 
 def write_csv(path: Path, results: list[ReviewResult], view: RunView) -> None:
@@ -477,10 +588,11 @@ def write_csv(path: Path, results: list[ReviewResult], view: RunView) -> None:
                   key=lambda pair: (order[pair[0]], -pair[1].score, str(pair[1].job.get("PositionTitle", ""))))
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\n")
-    writer.writerow(["List", *EXCEL_HEADERS[1:]])
+    writer.writerow(["List", *EXCEL_HEADERS[1:], *CSV_EXTRA_HEADERS])
     for status, result in rows:
         reasons = near_miss_reason_text(result) if status == "Near Miss" else "; ".join(map(str, result.reasons))
-        writer.writerow([_csv_cell(v) for v in excel_row(status, result, view, reasons)])
+        values = [*excel_row(status, result, view, reasons), *csv_extra(result.job)]
+        writer.writerow([_csv_cell(v) for v in values])
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(out.getvalue(), encoding="utf-8-sig")
 
@@ -506,11 +618,12 @@ def _safe_link(url: str) -> str:
     return url if re.match(r"https://[A-Za-z0-9.-]+/", url or "") else ""
 
 
-def _html_job(result: ReviewResult, view: RunView, reason: str = "") -> str:
+def _html_job(result: ReviewResult, view: RunView, reason: str = "", current_pay: float | None = None) -> str:
     job = result.job
     esc = html.escape
     flags = "".join(f'<span style="{HTML_STYLE["flag"]}">{esc(flag)}</span>'
                     for flag in view.flags.get(job_id(job), []))
+    pay_change = raise_text(job, current_pay)
     facts = [
         ("Agency", agency_display(job)),
         ("Grade", f"{pay_plan_display(job)} {grade_display(job)}".strip()),
@@ -518,6 +631,7 @@ def _html_job(result: ReviewResult, view: RunView, reason: str = "") -> str:
         ("Series", occupational_series_display(job)),
         ("Location", location_display(job) or "Not listed"),
         ("Salary", salary_display(job) or "Not listed"),
+        *([("Raise at max pay", pay_change)] if pay_change else []),
         ("Closes", str(job.get("ApplicationCloseDate", "") or "Not listed").partition("T")[0]),
     ]
     if view.your_status(result):
@@ -543,6 +657,14 @@ def _html_job(result: ReviewResult, view: RunView, reason: str = "") -> str:
     return "".join(parts)
 
 
+def _html_dropped(entry: dict[str, Any]) -> str:
+    esc = html.escape
+    link = _safe_link(str(entry.get("url") or ""))
+    return (f'<p style="{HTML_STYLE["fact"]}">{esc(entry["title"])} ({esc(entry["agency"])}): {esc(entry["reason"])}'
+            + (f' · <a style="{HTML_STYLE["link"]}" href="{esc(link, quote=True)}">View on USAJOBS</a>' if link else "")
+            + "</p>")
+
+
 def _html_application(app: dict[str, Any]) -> str:
     esc = html.escape
     flags, facts = application_text(app)
@@ -563,6 +685,7 @@ def write_html(path: Path, results: list[ReviewResult], config: dict[str, Any], 
     esc = html.escape
     title = config["report"]["title"]
     watch_label = watch_list_label(config)
+    current_pay = current_salary(config)
     stats = [("Matches", len(view.matches)), (watch_label, len(view.watch)), ("Near misses", len(view.near)),
              ("Closing soon", view.closing_soon_count()), ("Jobs reviewed", len(results)), ("Searches", calls)]
     body = [f'<div style="{HTML_STYLE["wrap"]}">',
@@ -586,21 +709,22 @@ def write_html(path: Path, results: list[ReviewResult], config: dict[str, Any], 
             body.append(f'<p style="{HTML_STYLE["muted"]};margin-bottom:8px">{esc(note)}</p>')
         body.extend(items or [f'<p style="{HTML_STYLE["muted"]}">{esc(empty)}</p>'])
 
-    section("Matches", "", [_html_job(r, view) for r in view.matches], "No jobs met the final filters in this run.")
+    section("Matches", "", [_html_job(r, view, current_pay=current_pay) for r in view.matches],
+            "No jobs met the final filters in this run.")
     if watch_label != "Watch list" or view.watch:
         section(watch_label[:1].upper() + watch_label[1:], "Relevant postings that failed only the pay rule.",
-                [_html_job(r, view) for r in view.watch], "No postings qualified for the watch list.")
+                [_html_job(r, view, current_pay=current_pay) for r in view.watch],
+                "No postings qualified for the watch list.")
     section("Near misses", "Excluded only for salary, eligibility route, or appointment type.",
-            [_html_job(r, view, near_miss_reason_text(r)) for r in view.near],
+            [_html_job(r, view, near_miss_reason_text(r), current_pay) for r in view.near],
             "No near-miss postings met the reporting threshold.")
     if view.dropped:
-        section("Dropped since last run", "", [
-            f'<p style="{HTML_STYLE["fact"]}">{esc(e["title"])} ({esc(e["agency"])}): {esc(e["reason"])}</p>'
-            for e in view.dropped], "")
+        section("Dropped since last run", "", [_html_dropped(e) for e in view.dropped], "")
     if view.active_applications():
         section("Your applications", APPLICATIONS_NOTE, [_html_application(a) for a in view.active_applications()], "")
     body.append(f'<h2 style="{HTML_STYLE["h2"]}">Active filters</h2>')
     body.extend(f'<p style="{HTML_STYLE["fact"]}">{esc(line)}</p>' for line in active_filters_text(config, decisions_name))
+    body.append(f'<p style="{HTML_STYLE["muted"]};margin-top:24px">{esc(source_credit(now.date()))}</p>')
     body.append("</div>")
     page = ('<!doctype html>\n<html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
