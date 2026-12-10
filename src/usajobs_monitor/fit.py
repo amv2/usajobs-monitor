@@ -80,6 +80,9 @@ FIT_RAW_PREFIX = "usajobs_fit_raw_"
 RAW_REPLY_CHARS = 1_000_000
 # A provider answer that isn't the JSON asked for is asked for once more.
 ANSWER_ATTEMPTS = 2
+# Full-width punctuation (U+FF0C, U+FF1A, U+FF5B, U+FF5D) some models write in
+# place of JSON's own between fields; read as the ASCII ones outside strings.
+FULLWIDTH_JSON = {"\uff0c": ",", "\uff1a": ":", "\uff5b": "{", "\uff5d": "}"}
 PROMPT_VERSION = 3
 CACHE_KEEP_DAYS = 45
 FIELD_CHARS = 6000
@@ -461,14 +464,48 @@ def build_prompt(result: ReviewResult, resume: str, tier: str = "") -> str:
     return "".join(prompt_parts(result, resume, tier))
 
 
+def repaired_json(text: str) -> str:
+    """``text`` with full-width commas, colons and braces outside JSON strings
+    changed to the ASCII ones; some models write them between fields. Text inside
+    strings, escapes included, is never changed. Those characters are never valid
+    outside a string, so this only touches text that wasn't valid JSON."""
+    out = []
+    in_string = escaped = False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        else:
+            char = FULLWIDTH_JSON.get(char, char)
+        out.append(char)
+    return "".join(out)
+
+
+def answer_json(text: str) -> Any:
+    """The JSON object in a provider's answer, or None. Text that isn't JSON as
+    written is read once more after ``repaired_json``."""
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end <= start:
+        return None
+    candidate = text[start:end + 1]
+    for attempt in (candidate, repaired_json(candidate)):
+        try:
+            return json.loads(attempt)
+        except ValueError:
+            pass
+    return None
+
+
 def parse_fit(text: str, resume_names: list[str] | None = None) -> dict[str, Any]:
     """The provider's JSON answer, checked against FIT_SCHEMA's shape. ``resume_used``
     is kept only when it names one of ``resume_names``."""
-    start, end = text.find("{"), text.rfind("}")
-    try:
-        data = json.loads(text[start:end + 1]) if start != -1 and end > start else None
-    except ValueError:
-        data = None
+    data = answer_json(text)
     if not isinstance(data, dict):
         raise FitError("the AI provider did not answer with a JSON object")
     fit = str(data.get("fit") or "").strip().lower()
