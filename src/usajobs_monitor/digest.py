@@ -21,8 +21,8 @@ from email.utils import format_datetime
 from urllib.parse import urlsplit, urlunsplit
 
 from .config import CLOSING_SOON_DAYS
-from .reports import (CSV_NAME, EXCEL_NAME, HTML_NAME, HTML_STYLE, REPORT_LABELS, SUMMARY_NAME, WORD_NAME, shorten,
-                      source_credit)
+from .reports import (CSV_NAME, EXCEL_NAME, HTML_NAME, HTML_STYLE, ICS_NAME, REPORT_LABELS, SUMMARY_NAME, WORD_NAME,
+                      shorten, source_credit)
 from .tracking import (ACTIVE_STATUSES, FIT_LABELS, STALE_DAYS, STILL_LISTED, application_text, baseline_text,
                        closes_in_text, incomplete_text, iso_date)
 
@@ -32,6 +32,7 @@ ATTACHMENT_TYPES = {
     EXCEL_NAME: ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xl/workbook.xml"),
     HTML_NAME: ("text/html", ""),
     CSV_NAME: ("text/csv", ""),
+    ICS_NAME: ("text/calendar", ""),
 }
 PREVIEW_FROM = "usajobs-monitor@example.invalid"
 PREVIEW_TO = "recipient@example.invalid"

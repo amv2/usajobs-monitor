@@ -16,7 +16,7 @@ Every key, its default and what it does is listed in the [config reference](CONF
 | `[target]` | Optional. The GS grade you're after and your OPM locality pay area. The tool turns them into the dollar pay floors for you. |
 | `[filters]` | Pay rules, the watch list, near-miss floors, and the exclusions. Dollar floors set here override `[target]`. |
 | `[eligibility]` | The hiring paths you qualify for: an applicant-type preset, or the details yourself (competitive or excepted service, competitive status, an interchange agreement, and extra USAJOBS hiring paths such as `vet` or `mspouse`). |
-| `[report]` | The title on your reports and which formats to write (HTML, CSV, Word, Excel). |
+| `[report]` | The title on your reports and which formats to write (HTML, CSV, Word, Excel, a calendar file). |
 | `[scoring]` | Optional ranking weights. Leave it out to use the defaults. |
 | `[delivery]` | Optional. Email, Discord, Slack or ntfy channels for the results (see step 6). |
 

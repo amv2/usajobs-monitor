@@ -61,7 +61,7 @@ KEEP_RUNS = 0  # report.keep_runs: run folders to keep in reports/runs; 0 keeps 
 # search.date_posted_days is sent to USAJOBS as DatePosted, which accepts 0 to 60.
 DATE_POSTED_DAYS = 14
 MAX_DATE_POSTED_DAYS = 60
-REPORT_FORMATS = ("docx", "xlsx", "html", "csv")
+REPORT_FORMATS = ("docx", "xlsx", "html", "csv", "ics")
 DEFAULT_REPORT_FORMATS = ("docx", "xlsx")
 
 # Delivery secrets live only in environment variables (or the keychain under

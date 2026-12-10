@@ -37,6 +37,7 @@ from .reports import (
     EXCEL_NAME,
     FORMAT_FILES,
     HTML_NAME,
+    ICS_NAME,
     SUMMARY_NAME,
     WORD_NAME,
     report_files,
@@ -47,6 +48,7 @@ from .reports import (
     write_html,
     write_word,
 )
+from .ics import write_ics
 from .review import review_job, target_agency_hit
 from .tracking import (HISTORY_NAME, UNREADABLE_SUFFIX, RunView, build_view, incomplete_text, load_decisions,
                        read_history, watch_list_label)
@@ -157,6 +159,8 @@ def run_search(settings: Settings, output_dir: Path, *, today: date | None = Non
         write_html(output_dir / HTML_NAME, results, config, calls, view, settings.decisions_path.name)
     if CSV_NAME in files:
         write_csv(output_dir / CSV_NAME, results, view)
+    if ICS_NAME in files:
+        write_ics(output_dir / ICS_NAME, config, view, today or date.today())
     (output_dir / HISTORY).write_text(json.dumps(view.history, indent=2, sort_keys=True), encoding="utf-8")
 
     target_agencies = config["search"].get("target_agencies", [])
@@ -251,7 +255,7 @@ def closing_soon_entries(view: RunView) -> list[dict]:
 def _add_report_paths(summary: dict, folder: Path) -> None:
     """Point ``word_briefing`` / ``excel_tracker`` (and their newer siblings) at ``folder``."""
     for key, name in (("word_briefing", WORD_NAME), ("excel_tracker", EXCEL_NAME),
-                      ("html_digest", HTML_NAME), ("csv_export", CSV_NAME)):
+                      ("html_digest", HTML_NAME), ("csv_export", CSV_NAME), ("ics_calendar", ICS_NAME)):
         if name in summary_report_files(summary):
             summary[key] = str(folder / name)
         else:
@@ -289,6 +293,10 @@ def validate_report_file(path: Path) -> None:
         header = next(csv.reader(io.StringIO(path.read_text(encoding="utf-8-sig"))), [])
         if header[:2] != ["List", "Score"]:
             raise RunInvalid("The CSV export has an unexpected header.")
+    elif path.name == ICS_NAME:
+        data = path.read_bytes()
+        if not (data.startswith(b"BEGIN:VCALENDAR\r\n") and data.endswith(b"END:VCALENDAR\r\n")):
+            raise RunInvalid("The calendar file is not an iCalendar file.")
     else:
         raise RunInvalid("Unknown report file.")
 
