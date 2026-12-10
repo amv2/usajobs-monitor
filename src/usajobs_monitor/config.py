@@ -50,7 +50,7 @@ DEFAULT_SCORING = {
 }
 DEFAULT_REPORT_TITLE = "USAJOBS Job Monitor"
 CLOSING_SOON_DAYS = 3  # report.closing_soon_days: flag postings closing within this many days
-REPORT_FORMATS = ("docx", "xlsx", "html", "csv")
+REPORT_FORMATS = ("docx", "xlsx", "html", "csv", "ics")
 DEFAULT_REPORT_FORMATS = ("docx", "xlsx")
 
 # Delivery secrets live only in environment variables (or the keychain under

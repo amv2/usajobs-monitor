@@ -33,10 +33,11 @@ WORD_NAME = "usajobs_briefing.docx"
 EXCEL_NAME = "usajobs_tracker.xlsx"
 HTML_NAME = "usajobs_digest.html"
 CSV_NAME = "usajobs_jobs.csv"
+ICS_NAME = "usajobs_calendar.ics"  # written by ics.py
 SUMMARY_NAME = "usajobs_last_run.json"
-FORMAT_FILES = {"docx": WORD_NAME, "xlsx": EXCEL_NAME, "html": HTML_NAME, "csv": CSV_NAME}
+FORMAT_FILES = {"docx": WORD_NAME, "xlsx": EXCEL_NAME, "html": HTML_NAME, "csv": CSV_NAME, "ics": ICS_NAME}
 REPORT_LABELS = {WORD_NAME: "Word briefing", EXCEL_NAME: "Excel tracker", HTML_NAME: "HTML digest",
-                 CSV_NAME: "CSV export"}
+                 CSV_NAME: "CSV export", ICS_NAME: "iCalendar file"}
 QUALIFICATION_CHARS = 2000
 
 

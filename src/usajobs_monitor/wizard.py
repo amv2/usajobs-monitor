@@ -302,7 +302,7 @@ def render_profile(a: Answers, *, reports_dir: str = "reports", decisions_file: 
         "",
         "[report]",
         f"title   = {_toml(a.title)}",
-        f"formats = {_toml(a.formats)}   # any of \"html\", \"csv\", \"docx\", \"xlsx\"",
+        f"formats = {_toml(a.formats)}   # any of \"html\", \"csv\", \"docx\", \"xlsx\", \"ics\" (calendar)",
         "",
     ]
     if a.channels:

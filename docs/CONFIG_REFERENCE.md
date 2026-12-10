@@ -158,10 +158,19 @@ When presets disagree, `excepted` beats `competitive` for `service` (an excepted
 | Key | Default | Meaning |
 |---|---|---|
 | `report.title` | `"USAJOBS Job Monitor"` | Title on every report and on the fit notes. A blank title uses the default. The "Active filters" paragraph is generated from this config. |
-| `report.formats` | `["docx", "xlsx"]` | Which reports to write: `html` (`usajobs_digest.html`, a self-contained page that opens in any browser), `csv` (`usajobs_jobs.csv`, every reviewed job with the list it landed on), `docx` (Word briefing), `xlsx` (Excel tracker). The default keeps older configs writing what they always did; `init` writes `["html", "csv"]`. |
+| `report.formats` | `["docx", "xlsx"]` | Which reports to write: `html` (`usajobs_digest.html`, a self-contained page that opens in any browser), `csv` (`usajobs_jobs.csv`, every reviewed job with the list it landed on), `docx` (Word briefing), `xlsx` (Excel tracker), `ics` (`usajobs_calendar.ics`, a [calendar file](#calendar-file) of closing dates and follow-ups; off unless listed). The default keeps older configs writing what they always did; `init` writes `["html", "csv"]`. |
 | `report.closing_soon_days` | `3` | 1 to 14. A listed job closing within this many days (counting today) is flagged CLOSING SOON, and delivered messages open with a "Closing soon" list of those jobs, soonest first, labeled "closes today", "closes tomorrow" or the weekday. That list is not cut by `delivery.max_items`. Jobs you marked `applied`, `interview` or `offer` are left out. Set it to the longest gap between your runs plus a day or two, so one missed run still flags a deadline: 3 to 5 for a Monday/Wednesday/Friday schedule, 8 or more for weekly. |
 | `report.applications` | `true` | List your applications in progress (`applied`, `interview` or `offer` in `paths.decisions_file`) on every run, even after a posting closes and leaves the search results. Delivered messages get a count near the top and a "Your applications" section at the end, and the HTML and Word reports get the same section: date applied, days waiting, last update, and a "no update in 30 days" mark. The Excel tracker gets an Applications sheet with every application, ended ones included. Notes never go to chat messages. With no applications nothing changes. `false` leaves them out everywhere. |
 | `scoring.*` | see sample | Ranking weights and pay tiers. Optional; the defaults equal today's behavior. |
+
+### Calendar file
+
+Add `"ics"` to `report.formats` to also write `usajobs_calendar.ics`, an iCalendar file that Google Calendar, Apple Calendar, Outlook and most other calendar apps can import. It holds all-day events, which don't mark you busy:
+
+- **Closing dates** ("Closes: *title* (*agency*)") of this run's matches and watch-list postings, and of postings you marked `watching`, including ones the search no longer finds that an earlier run saw in the last 45 days. Only dates from today on are included. Postings you marked `applied`, `interview` or `offer` are left out, as they are from CLOSING SOON.
+- **Follow-ups** ("Follow up: *title* (*agency*)") 30 days after the date you applied, the same "no update in 30 days" mark the reports use, for each application in progress with a known date applied (`decide --applied-on`). `report.applications = false` leaves these out.
+
+Each event's description has the posting's control number and USAJOBS link. Events keep the same ID from run to run (the control number and the kind of event), so importing a newer file updates the events you already have instead of adding copies; an event that is no longer in the file stays in your calendar until you delete it. With nothing to add the file has no events. When email delivery attaches reports, the calendar file is attached only if `ics` is in `report.formats`, like every other format.
 
 ## `[delivery]`
 

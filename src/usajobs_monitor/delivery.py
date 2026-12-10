@@ -180,6 +180,8 @@ def _validate_text(data: bytes, name: str) -> None:
         raise DeliveryError("The HTML digest is not an HTML document.")
     if name.endswith(".csv") and not text.startswith("List,Score,"):
         raise DeliveryError("The CSV export has an unexpected header.")
+    if name.endswith(".ics") and not (text.startswith("BEGIN:VCALENDAR\r\n") and text.endswith("END:VCALENDAR\r\n")):
+        raise DeliveryError("The calendar file is not an iCalendar file.")
 
 
 @dataclass
