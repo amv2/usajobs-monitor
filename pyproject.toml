@@ -30,6 +30,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Office/Business",
 ]
 
@@ -41,8 +42,11 @@ Changelog = "https://github.com/amv2/usajobs-monitor/releases"
 
 [project.optional-dependencies]
 keyring = ["keyring>=25"]
-# Optional AI add-on: resume fit notes (Claude API) and PDF resume reading.
-ai = ["anthropic>=1.15", "markitdown[pdf]>=0.1.2"]
+# Optional AI add-on. pdf reads PDF resumes, for every provider; anthropic is the
+# Claude API client for provider = "anthropic". ai installs both.
+pdf = ["pdfminer.six>=20260107"]
+anthropic = ["anthropic>=1.15"]
+ai = ["usajobs-monitor[anthropic,pdf]"]
 # Optional MCP server: search_jobs, screen_eligibility, explain_match.
 mcp = ["mcp>=1.10"]
 

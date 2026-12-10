@@ -1,8 +1,9 @@
 """Read a resume into plain text, on this computer.
 
 Markdown and text files are read as they are. Word files use python-docx,
-which the core already installs. PDF and other formats use the optional
-``markitdown`` package from the ``ai`` extra. Nothing here touches the network.
+which the core already installs. PDF files use the optional ``pdfminer.six``
+package from the ``pdf`` extra (which ``ai`` includes). Nothing here touches
+the network.
 """
 
 from __future__ import annotations
@@ -84,8 +85,11 @@ def read_resume(path: Path) -> str:
             text = path.read_text(encoding="utf-8-sig", errors="replace")
         elif suffix == ".docx":
             text = _docx_text(path)
+        elif suffix == ".pdf":
+            text = _pdf_text(path)
         else:
-            text = _markitdown_text(path)
+            raise ResumeError(f"{path.name} is not a .md, .txt, .docx or .pdf file; save it as .md or .txt and "
+                              "point ai.resume at that file")
     except ResumeError:
         raise
     except Exception as exc:  # noqa: BLE001 - parser messages can quote file contents
@@ -113,11 +117,11 @@ def _docx_text(path: Path) -> str:
     return "\n".join(lines)
 
 
-def _markitdown_text(path: Path) -> str:
+def _pdf_text(path: Path) -> str:
     try:
-        from markitdown import MarkItDown
+        from pdfminer.high_level import extract_text
     except ImportError:
-        raise ResumeError(f"reading {path.suffix or 'this'} files needs the ai extra "
-                          '(pip install "usajobs-monitor[ai]"), or save the resume as .md or .txt') from None
-    # Local conversion only: no plugins, no LLM image captions, no URL fetching.
-    return MarkItDown(enable_plugins=False).convert_local(str(path)).text_content
+        raise ResumeError(f"reading {path.suffix} files needs the pdf extra "
+                          '(pip install "usajobs-monitor[pdf]"), or save the resume as .md or .txt') from None
+    # The text layer only: a scanned page has none, and comes back empty.
+    return extract_text(str(path))

@@ -216,7 +216,7 @@ Each channel writes `delivery-<channel>.json` into the run folder with `status` 
 
 ## `[ai]` (optional AI add-on)
 
-Off unless you set `fit_notes = true` or run `usajobs-monitor fit`. Needs `pip install "usajobs-monitor[ai]"` for the `anthropic` provider and for PDF resumes. [AI.md](AI.md) shows every way to set it up. The MCP server (`usajobs-monitor mcp`, `[mcp]` extra) needs no settings here.
+Off unless you set `fit_notes = true` or run `usajobs-monitor fit`. The `anthropic` provider needs the `anthropic` extra and a PDF resume needs the `pdf` extra; `pip install "usajobs-monitor[ai]"` installs both. Other providers, and `.docx`, `.md` or `.txt` resumes, need no extra. [AI.md](AI.md) shows every way to set it up. The MCP server (`usajobs-monitor mcp`, `[mcp]` extra) needs no settings here.
 
 | Key | Default | Meaning |
 |---|---|---|

@@ -37,6 +37,26 @@ def job(number="812345600", title="Budget Analyst"):
             "QualificationSummary": "One year of specialized experience at GS-11."}
 
 
+def minimal_pdf(*pages: list[str]) -> bytes:
+    """A PDF with one page per list of lines, in Helvetica, built by hand so the tests need no PDF writer."""
+    kids = " ".join(f"{4 + 2 * index} 0 R" for index in range(len(pages)))
+    objects = ["<< /Type /Catalog /Pages 2 0 R >>", f"<< /Type /Pages /Kids [{kids}] /Count {len(pages)} >>",
+               "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    for index, lines in enumerate(pages):
+        stream = "BT /F1 12 Tf 14 TL 72 720 Td " + " ".join(f"({line}) Tj T*" for line in lines) + " ET"
+        objects.append("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+                       f"/Resources << /Font << /F1 3 0 R >> >> /Contents {5 + 2 * index} 0 R >>")
+        objects.append(f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream")
+    pdf, offsets = b"%PDF-1.4\n", []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(pdf))
+        pdf += f"{number} 0 obj\n{body}\nendobj\n".encode("latin-1")
+    xref = len(pdf)
+    pdf += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    pdf += "".join(f"{offset:010d} 00000 n \n" for offset in offsets).encode()
+    return pdf + f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+
+
 class FakeProvider:
     label = "fake"
 
@@ -128,13 +148,40 @@ class ResumeTests(unittest.TestCase):
         self.assertIn("Budget Analyst, 2019-2024", text)
         self.assertIn("Skills | Formulation", text)
 
-    def test_pdf_without_markitdown_explains_the_extra(self):
+    @unittest.skipUnless(importlib.util.find_spec("pdfminer"), "pdfminer.six not installed")
+    def test_pdf_pages_become_lines(self):
+        path = self.folder / "Resume.PDF"
+        path.write_bytes(minimal_pdf(["Alex Example   ", "Budget Analyst, 2019-2024"],
+                                     ["Skills: formulation, execution"]))
+        text = resume_text.read_resume(path)
+        self.assertEqual([line for line in text.splitlines() if line],
+                         ["Alex Example", "Budget Analyst, 2019-2024", "Skills: formulation, execution"])
+        self.assertNotIn("\f", text)  # the page break
+
+    @unittest.skipUnless(importlib.util.find_spec("pdfminer"), "pdfminer.six not installed")
+    def test_broken_pdf_is_named_without_its_contents(self):
         path = self.folder / "resume.pdf"
-        path.write_bytes(b"%PDF-1.4")
-        with mock.patch.dict(sys.modules, {"markitdown": None}):
+        path.write_bytes(b"%PDF-1.4\nsecret resume words")
+        with self.assertRaises(resume_text.ResumeError) as caught:
+            resume_text.read_resume(path)
+        self.assertIn("could not read resume.pdf", str(caught.exception))
+        self.assertNotIn("secret", str(caught.exception))
+
+    def test_pdf_without_pdfminer_explains_the_extra(self):
+        path = self.folder / "resume.pdf"
+        path.write_bytes(minimal_pdf(["Alex Example"]))
+        with mock.patch.dict(sys.modules, {"pdfminer": None, "pdfminer.high_level": None}):
             with self.assertRaises(resume_text.ResumeError) as caught:
                 resume_text.read_resume(path)
-        self.assertIn("usajobs-monitor[ai]", str(caught.exception))
+        self.assertIn("needs the pdf extra", str(caught.exception))
+        self.assertIn("usajobs-monitor[pdf]", str(caught.exception))
+
+    def test_other_formats_refused(self):
+        path = self.folder / "resume.html"
+        path.write_text("<p>Budget analyst</p>")
+        with self.assertRaises(resume_text.ResumeError) as caught:
+            resume_text.read_resume(path)
+        self.assertIn("resume.html is not a .md, .txt, .docx or .pdf file", str(caught.exception))
 
     def test_empty_and_huge_files_refused(self):
         empty, huge = self.folder / "a.txt", self.folder / "b.txt"
@@ -1115,12 +1162,24 @@ class OpenAIProviderTests(unittest.TestCase):
 class CoreWithoutAiTests(unittest.TestCase):
     def test_core_imports_without_ai_packages(self):
         code = ("import sys\n"
-                "for name in ('anthropic', 'markitdown', 'mcp'): sys.modules[name] = None\n"
+                "for name in ('anthropic', 'pdfminer', 'mcp'): sys.modules[name] = None\n"
                 "import usajobs_monitor.cli, usajobs_monitor.runner, usajobs_monitor.fit, usajobs_monitor.tools\n"
                 "usajobs_monitor.cli.build_parser().parse_args(['fit', '1', '--preview'])\n")
         done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                               cwd=Path(__file__).resolve().parent.parent)
         self.assertEqual(done.returncode, 0, done.stderr)
+
+
+class PackagingTests(unittest.TestCase):
+    def test_ai_extra_is_the_anthropic_and_pdf_extras(self):
+        import tomllib
+        pyproject = Path(__file__).resolve().parent.parent / "pyproject.toml"
+        project = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]
+        extras = project["optional-dependencies"]
+        # A CLI or local provider with a PDF resume installs [pdf] alone, so its packages live there.
+        self.assertEqual(extras["ai"], [f"{project['name']}[anthropic,pdf]"])
+        self.assertTrue(extras["anthropic"][0].startswith("anthropic>="))
+        self.assertTrue(extras["pdf"][0].startswith("pdfminer.six>="))
 
 
 if __name__ == "__main__":
