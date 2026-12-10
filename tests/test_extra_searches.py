@@ -155,6 +155,34 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(failures, ["'job series 0560, 0501' (Denver, Colorado)"])
         self.assertEqual((numbers(jobs), extra["series"], extra["agency"]), (["1", "2", "3", "5"], set(), {"3", "5"}))
 
+    def test_failed_extra_searches_never_fail_the_run_on_their_own(self):
+        # The more-than-half rule (#57) counts keyword searches only: here 2 of 3 requests fail,
+        # but the one keyword search worked, so the run goes on, incomplete.
+        def extras_fail(params, email, api_key):
+            if params.get("JobCategoryCode") or params.get("Organization"):
+                raise RuntimeError("USAJOBS API returned HTTP 500: body")
+            return by_search(params, email, api_key)
+
+        failures = []
+        jobs, _, extra, _ = self.search(self.config(), fetch=extras_fail, failures=failures)
+        self.assertEqual(len(failures), 2)
+        self.assertEqual((numbers(jobs), extra["new"]), (["1", "2"], set()))
+
+    def test_failed_keyword_searches_fail_the_run_before_the_extra_searches(self):
+        def keywords_fail(params, email, api_key):
+            if params.get("Keyword"):
+                raise RuntimeError("USAJOBS API returned HTTP 503: body")
+            return by_search(params, email, api_key)
+
+        with self.assertRaises(api.SearchFailed) as caught:
+            self.search(self.config(), fetch=keywords_fail, failures=[])
+        self.assertEqual((caught.exception.failed, caught.exception.attempted), (1, 1))
+        self.assertIsInstance(caught.exception.__cause__, RuntimeError)
+        with mock.patch.object(api, "fetch_usajobs", side_effect=keywords_fail) as fake, \
+                self.assertRaises(api.SearchFailed):
+            api.search_all_jobs(self.config(), failures=[], extra={})
+        self.assertTrue(all("Keyword" in c.args[0] for c in fake.call_args_list))  # no extra search was sent
+
     def test_ad_hoc_keyword_tool_search_runs_only_that_keyword(self):
         with tempfile.TemporaryDirectory() as folder:
             settings = load_settings(Path(folder) / "p.toml", env=ENV, raw=PROFILE)

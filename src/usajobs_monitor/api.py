@@ -164,10 +164,13 @@ def search_all_jobs(config: dict[str, Any], *, failures: list[str] | None = None
 
     Without ``failures`` the first failed search raises. With it, a search that
     still fails after its retries is skipped and its label appended, so one bad
-    search doesn't cost the whole run. If more than half of the searches fail
-    (an outage, or bad credentials), it raises ``SearchFailed`` instead, so the
+    search doesn't cost the whole run. If more than half of the keyword searches
+    fail (an outage, or bad credentials), it raises ``SearchFailed`` instead, so the
     run fails and sends its failure notice rather than an empty digest. Its cause
     is the last search's error, so the run can say why (an HTTP status, a timeout).
+    That rule counts keyword searches only, and is checked before the extra
+    searches run: those are opt-in additions, so a failed one is named in
+    ``failures`` (the run is incomplete) but never fails the run on its own.
 
     With ``extra`` (an empty dict), the extra searches record what they found:
     under each kind that ran ("series", "agency") the keys of every posting it
@@ -192,7 +195,8 @@ def search_all_jobs(config: dict[str, Any], *, failures: list[str] | None = None
 
     def collect(params: dict[str, Any], found: set[str] | None = None) -> None:
         nonlocal calls, attempted
-        attempted += 1
+        keyword = found is None  # the extra searches pass the set they fill
+        attempted += keyword
         if failures is None:
             items, used, warning = fetch_all_pages(params, credentials["email"], credentials["api_key"])
         else:
@@ -201,7 +205,8 @@ def search_all_jobs(config: dict[str, Any], *, failures: list[str] | None = None
             except (RuntimeError, ValueError) as exc:
                 # The error text can echo the API response, so only the search is named.
                 failures.append(search_label(params))
-                errors.append(exc)
+                if keyword:
+                    errors.append(exc)
                 return
         calls += used
         if warning:
@@ -226,6 +231,8 @@ def search_all_jobs(config: dict[str, Any], *, failures: list[str] | None = None
     # phrases (e.g. "human capital office") are common in application boilerplate.
     for keyword in search["target_role_keywords"] + search.get("search_only_keywords", []):
         everywhere({"Keyword": keyword})
+    if len(errors) * 2 > attempted:
+        raise SearchFailed(len(errors), attempted) from errors[-1]
 
     codes = extra_search_codes(search)
     from_keywords, keyword_calls = set(seen), calls
@@ -235,9 +242,6 @@ def search_all_jobs(config: dict[str, Any], *, failures: list[str] | None = None
             everywhere({parameter: codes[kind]}, found_by[kind])
     if extra is not None and codes:
         extra.update(found_by, new=set().union(*found_by.values()) - from_keywords, requests=calls - keyword_calls)
-
-    if len(errors) * 2 > attempted:
-        raise SearchFailed(len(errors), attempted) from errors[-1]
     return jobs, calls, warnings
 
 
