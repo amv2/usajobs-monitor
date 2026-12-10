@@ -97,6 +97,8 @@ formats = ["html", "csv"]   # also "docx" (Word briefing) and "xlsx" (Excel trac
 # closing_soon_days = 3      # flag jobs closing within this many days; use your longest gap between runs plus 1-2
 # applications = true        # list applications in progress (recorded with `decide`) in messages and reports
 # keep_runs = 30             # keep only the newest 30 run folders in reports/runs; 0 (the default) keeps them all
+# application_status = true  # show each application's announcement status from USAJOBS (no API key needed)
+# save_announcements = true  # keep a copy of each application's announcement in announcements/ next to the decisions file
 
 # Optional: tune ranking. These are the defaults.
 # [scoring]

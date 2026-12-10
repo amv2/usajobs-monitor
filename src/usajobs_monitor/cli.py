@@ -284,7 +284,7 @@ def _list_decisions(settings) -> int:
     for number, decision in decisions.items():
         for key in ("title", "agency"):
             decision[key] = decision.get(key) or plain_text((seen_jobs.get(number) or {}).get(key))
-    for line in decision_lines(decisions, date.today()):
+    for line in decision_lines(decisions, date.today(), statuses=_usajobs_statuses(settings, decisions)):
         print(line)
     return 0
 
@@ -344,10 +344,10 @@ def cmd_decide(args: argparse.Namespace) -> int:
     if not args.listed:
         numbers = list(dict.fromkeys(numbers))
         if len(numbers) == 1 and not args.dry_run:
-            return _decide_one(settings.decisions_path, known(numbers[0], {}), status, note, applied_on)
+            return _decide_one(settings, known(numbers[0], {}), status, note, applied_on)
         postings = [known(number, {}) for number in numbers]
         unknown = [number for number in numbers if number not in seen_jobs]
-        return _decide_many(args, settings.decisions_path, postings, status, note, applied_on, set(), unknown,
+        return _decide_many(args, settings, postings, status, note, applied_on, set(), unknown,
                             "not in the last run's history, so check them against their USAJOBS links")
     try:
         summary, run_name = _run_summary(settings.reports_dir, args.run)
@@ -357,14 +357,16 @@ def cmd_decide(args: argparse.Namespace) -> int:
     postings = [known(p["control_number"], p) for p in _listed_in_run(summary, run_name)]
     listed = {p["control_number"] for p in postings}
     unknown = [number for number in dict.fromkeys(exceptions) if number not in listed]
-    return _decide_many(args, settings.decisions_path, postings, status, note, applied_on, set(exceptions), unknown,
+    return _decide_many(args, settings, postings, status, note, applied_on, set(exceptions), unknown,
                         "--except names postings that run didn't list")
 
 
-def _decide_one(path: Path, posting: dict[str, str], status: str, note: str, applied_on) -> int:
-    """One control number: one decision, said in a sentence."""
+def _decide_one(settings, posting: dict[str, str], status: str, note: str, applied_on) -> int:
+    """One control number: one decision, said in a sentence. A new application's
+    announcement is saved (see ``announcements``)."""
     from .tracking import HIDDEN_STATUSES, save_decision, status_label
 
+    path = settings.decisions_path
     number, title, agency = posting["control_number"], posting["title"], posting["agency"]
     try:
         previous = save_decision(path, number, status, note, title, agency=agency, applied_on=applied_on)
@@ -379,6 +381,7 @@ def _decide_one(path: Path, posting: dict[str, str], status: str, note: str, app
               + (f" (was {previous.get('status')})" if previous else "") + f". Saved in {path}.")
         if status in HIDDEN_STATUSES:
             print("It is hidden from the next run's lists.")
+        _save_announcement(settings, number, status)
     if not title:
         print("warning: this control number is not in the last run's history; check it against the USAJOBS link.",
               file=sys.stderr)
@@ -431,13 +434,15 @@ def _listed_in_run(summary: dict, run_name: str) -> list[dict[str, str]]:
     return postings
 
 
-def _decide_many(args: argparse.Namespace, path: Path, postings: list[dict[str, str]], status: str, note: str,
+def _decide_many(args: argparse.Namespace, settings, postings: list[dict[str, str]], status: str, note: str,
                  applied_on, exceptions: set[str], unknown: list[str], unknown_why: str) -> int:
     """Record one status for several postings with a single write, or with --dry-run only
     say what would change. With --listed, postings you already decided are skipped unless
-    --force, and ``exceptions`` (--except) are left out."""
+    --force, and ``exceptions`` (--except) are left out. New applications' announcements
+    are saved, as for one posting."""
     from .tracking import HIDDEN_STATUSES, LIST_NAMES, backup_path, load_decisions, save_decisions, status_label
 
+    path = settings.decisions_path
     decisions, warnings = load_decisions(path)
     _print_warnings(warnings)
     record: list[dict[str, str]] = []
@@ -497,9 +502,50 @@ def _decide_many(args: argparse.Namespace, path: Path, postings: list[dict[str, 
         print(f"{counts}. Saved in {path}{kept}.")
         if status in HIDDEN_STATUSES:
             print("They are hidden from the next run's lists.")
+        _save_announcements(settings, [p["control_number"] for p in record], status)
     else:
         print(f"{counts}. Nothing changed.")
     return 0
+
+
+def _usajobs_statuses(settings, decisions: dict) -> dict:
+    """Each application's announcement status on USAJOBS, for the ``decide`` list."""
+    from datetime import date
+
+    from .announcements import opening_statuses
+    statuses, warnings = opening_statuses(settings.config, decisions, date.today())
+    _print_warnings(warnings)
+    return statuses
+
+
+def _save_announcement(settings, number: str, status: str) -> bool:
+    """A job that just became an application: save its announcement if there's no copy yet.
+    Returns False when that failed (the next run tries again)."""
+    from .announcements import save_after_decide
+    message, problem = save_after_decide(settings, number, status)
+    if message:
+        print(f"warning: {message}" if problem else message, file=sys.stderr if problem else sys.stdout)
+    return not problem
+
+
+def _save_announcements(settings, numbers: list[str], status: str) -> None:
+    """Several jobs that just became applications (``decide 111 222 applied``): save the
+    announcements with no copy yet, one USAJOBS request each, at most ``MAX_LOOKUPS`` of them
+    and stopping at the first problem. Runs save the rest. Other statuses ask nothing."""
+    from .announcements import MAX_LOOKUPS, announcements_folder, has_copy
+    from .tracking import ACTIVE_STATUSES
+
+    if status not in ACTIVE_STATUSES or not settings.config["report"]["save_announcements"]:
+        return
+    folder = announcements_folder(settings)
+    missing = [number for number in numbers if number.isdigit() and not has_copy(folder, number)]
+    tried = 0
+    for number in missing[:MAX_LOOKUPS]:
+        tried += 1
+        if not _save_announcement(settings, number, status):
+            break
+    if len(missing) > tried:
+        print(f"The next runs save copies of the other {len(missing) - tried} announcements.")
 
 
 def cmd_init(args: argparse.Namespace) -> int:

@@ -505,12 +505,14 @@ def closing_beyond_window(previous: Mapping[str, Any], numbers: set[str], decisi
 
 def build_view(results: list[ReviewResult], config: dict[str, Any], history: dict[str, Any] | None,
                decisions: dict[str, dict[str, str]], today: date, run_marker: str,
-               failed_searches: list[str] | None = None) -> RunView:
+               failed_searches: list[str] | None = None,
+               statuses: Mapping[str, Mapping[str, str]] | None = None) -> RunView:
     """Sort a run's results into lists and compare them with the last run's history.
 
     ``failed_searches`` marks an incomplete run: postings those searches would have
     found are missing, so nothing is reported dropped, and the last run's postings
     carry its marker forward so the next full run can still report them dropped.
+    ``statuses`` is each application's announcement status on USAJOBS (see ``applications``).
 
     A posting older than ``search.date_posted_days`` leaves the results while it is
     still open. It is not reported dropped until its recorded close date passes, and
@@ -604,7 +606,8 @@ def build_view(results: list[ReviewResult], config: dict[str, Any], history: dic
         }
     new_history = {"version": 1, "run_marker": run_marker, "updated": today.isoformat(), "jobs": jobs}
     in_run = {number: jobs[number]["list"] for number in current_ids}
-    apps = applications(decisions, today, jobs, in_run) if config["report"]["applications"] else []
+    apps = (applications(decisions, today, jobs, in_run, statuses=statuses)
+            if config["report"]["applications"] else [])
     return RunView(matches, watch, near, hidden, dropped, flags, decisions, baseline, new_history,
                    closing_days=closing_days, closing_soon_days=window,
                    closing_from_history=closing_beyond_window(previous, still_open, decisions, today, window),
@@ -630,16 +633,20 @@ def _days_since(value: str, today: date) -> int | None:
 
 
 def applications(decisions: dict[str, dict[str, str]], today: date, jobs: Mapping[str, Any] | None = None,
-                 in_run: Mapping[str, str] | None = None, stale_days: int = STALE_DAYS) -> list[dict[str, Any]]:
+                 in_run: Mapping[str, str] | None = None, stale_days: int = STALE_DAYS,
+                 statuses: Mapping[str, Mapping[str, str]] | None = None) -> list[dict[str, Any]]:
     """Every decision that is an application: those in progress first, longest wait first
     (unknown application dates last), then ended ones, latest change first.
 
-    Your decisions file is the only source: USAJOBS doesn't share application status, and a
+    Your decisions file is the only record of your application: USAJOBS doesn't share it, and a
     posting leaves the search results when it closes. ``jobs`` (run history) fills in a title
     or agency the file doesn't have, and ``in_run`` names the list each posting is on in this
-    run. ``stale`` marks an application in progress with no update in ``stale_days``."""
+    run. ``stale`` marks an application in progress with no update in ``stale_days``.
+    ``statuses`` (from ``api.fetch_opening_status``) is the announcement's own status on
+    USAJOBS, such as "Applications under review" or "Job canceled", by control number."""
     jobs = jobs or {}
     in_run = in_run or {}
+    statuses = statuses or {}
     found = []
     for number, decision in decisions.items():
         status = decision["status"]
@@ -663,6 +670,7 @@ def applications(decisions: dict[str, dict[str, str]], today: date, jobs: Mappin
             "note": decision.get("note") or "",
             "list": in_run.get(number, ""),
             "url": f"https://www.usajobs.gov/job/{number}",
+            "usajobs_status": dict(statuses.get(number) or {}),
         })
     active = sorted((a for a in found if a["active"]), key=lambda a: (a["applied_on"] or "9999", a["control_number"]))
     ended = sorted((a for a in found if not a["active"]), key=lambda a: (a["last_update"], a["control_number"]),
@@ -686,6 +694,27 @@ def _ago(days: int) -> str:
     return "today" if days == 0 else "1 day ago" if days == 1 else f"{days} days ago"
 
 
+def usajobs_status_text(app: Mapping[str, Any]) -> str:
+    """"USAJOBS: applications under review" from the announcement's status, or "" without one.
+    When USAJOBS says the job was canceled and the application is still in progress, this says
+    how to record it; your decision is never changed for you."""
+    found = app.get("usajobs_status")
+    status = " ".join(str(found.get("status") or "").split()) if isinstance(found, Mapping) else ""
+    if not status:
+        return ""
+    text = f"USAJOBS: {status[:1].lower()}{status[1:]}"
+    if usajobs_canceled(app) and str(app.get("control_number") or "").isdigit():
+        text += f" (to record that: usajobs-monitor decide {app['control_number']} cancelled)"
+    return text
+
+
+def usajobs_canceled(app: Mapping[str, Any]) -> bool:
+    """USAJOBS says the announcement was canceled, and you haven't recorded that yet."""
+    found = app.get("usajobs_status")
+    status = str(found.get("status") or "").lower() if isinstance(found, Mapping) else ""
+    return "cancel" in status and app.get("status") in ACTIVE_STATUSES
+
+
 def application_text(app: Mapping[str, Any]) -> tuple[list[str], list[str]]:
     """``(flags, facts)`` for one application in the digest and reports, for example
     ``(["APPLIED", "NO UPDATE IN 34 DAYS"], ["Agency", "applied Oct 20 (34 days ago)", "still listed as a match"])``.
@@ -695,6 +724,8 @@ def application_text(app: Mapping[str, Any]) -> tuple[list[str], list[str]]:
     flags = [str(app.get("status") or "").upper()]
     if app.get("stale") and updated is not None:
         flags.append(f"NO UPDATE IN {updated} DAYS")
+    if usajobs_canceled(app):
+        flags.append("JOB CANCELED")
     facts = [app["agency"]] if app.get("agency") else []
     if app.get("applied_on"):
         when = _short_date(app["applied_on"], days)
@@ -705,13 +736,17 @@ def application_text(app: Mapping[str, Any]) -> tuple[list[str], list[str]]:
         facts.append(f"last update {_short_date(app['last_update'], updated)} ({_ago(updated)})")
     if app.get("list") in STILL_LISTED:
         facts.append(STILL_LISTED[app["list"]])
+    if usajobs_status_text(app):
+        facts.append(usajobs_status_text(app))
     return [flag for flag in flags if flag], facts
 
 
-def decision_lines(decisions: dict[str, dict[str, str]], today: date, stale_days: int = STALE_DAYS) -> list[str]:
+def decision_lines(decisions: dict[str, dict[str, str]], today: date, stale_days: int = STALE_DAYS,
+                   statuses: Mapping[str, Mapping[str, str]] | None = None) -> list[str]:
     """``decide`` with no arguments: counts by status, then active applications with
     days since applying and since the last update (marked when there's been none in
-    ``stale_days``), then everything else."""
+    ``stale_days``) and, with ``statuses``, the announcement's status on USAJOBS, then
+    everything else."""
     if not decisions:
         return []
     counts = {status: 0 for status in STATUS_ORDER}
@@ -724,7 +759,8 @@ def decision_lines(decisions: dict[str, dict[str, str]], today: date, stale_days
         return f"{number:<12} {decision['status']:<15}" + (what or "(no title saved)")
 
     # Longest wait first; unknown application dates last.
-    active = [app for app in applications(decisions, today, stale_days=stale_days) if app["active"]]
+    active = [app for app in applications(decisions, today, stale_days=stale_days, statuses=statuses)
+              if app["active"]]
     if active:
         lines += ["", "Active applications:"]
     for app in active:
@@ -740,6 +776,8 @@ def decision_lines(decisions: dict[str, dict[str, str]], today: date, stale_days
             facts.append(f"last update {app['last_update']} ({updated} days ago)")
         if app["stale"]:
             facts.append(f"NO UPDATE IN {updated} DAYS")
+        if usajobs_status_text(app):
+            facts.append(usajobs_status_text(app))
         if decision["note"]:
             facts.append(decision["note"])
         lines += [label(number, decision), " " * 13 + "; ".join(facts)]

@@ -28,7 +28,7 @@ from typing import Any, Callable, Iterator
 from urllib.error import HTTPError, URLError
 from uuid import uuid4
 
-from . import api
+from . import announcements, api
 from .config import ConfigError, Settings
 from .jobs import job_id
 from .locking import LockBusy, exclusive_lock
@@ -103,8 +103,10 @@ def new_run_dir(reports: Path) -> Path:
 def run_search(settings: Settings, output_dir: Path, *, today: date | None = None) -> dict[str, Any]:
     """Search, review, and write reports, summary and new history into ``output_dir``.
 
-    Reads the last published history and the decisions file but writes nothing
-    outside ``output_dir``. Raises on any failure; callers decide what to record.
+    Reads the last published history and the decisions file, and writes nothing
+    outside ``output_dir`` except new copies of your applications' announcements
+    (see ``announcements``), which are never replaced. Raises on any failure;
+    callers decide what to record.
     """
     config = settings.config
     started_at = datetime.now().astimezone()
@@ -115,9 +117,16 @@ def run_search(settings: Settings, output_dir: Path, *, today: date | None = Non
     results = [review_job(job, config) for job in jobs]
     decisions, decision_warnings = load_decisions(settings.decisions_path)
     history, history_state = read_history(settings.history_path)
-    view = build_view(results, config, history, decisions, today or date.today(),
-                      started_at.isoformat(timespec="seconds"), failed_searches)
+    day = today or date.today()
+    # The USAJOBS status of each application in progress; one request, never fails the run.
+    statuses, status_warnings = (announcements.opening_statuses(config, decisions, day)
+                                 if config["report"]["applications"] else ({}, []))
+    view = build_view(results, config, history, decisions, day,
+                      started_at.isoformat(timespec="seconds"), failed_searches, statuses=statuses)
     view.history_state = history_state
+    saved_announcements, copy_warnings = announcements.save_copies(
+        settings, decisions, {job_id(r.job): r.job for r in results}, day, statuses, view.history["jobs"])
+    decision_warnings += status_warnings + copy_warnings
     if history_state == "unreadable":
         decision_warnings.append(f"Job history: {settings.history_path.name} could not be read. This run is a new "
                                  f"baseline; the file is kept as {settings.history_path.name}{UNREADABLE_SUFFIX} "
@@ -173,6 +182,7 @@ def run_search(settings: Settings, output_dir: Path, *, today: date | None = Non
         "closing_soon_days": view.closing_soon_days,
         "closing_soon_jobs": closing_soon_entries(view),
         "applications_in_progress": view.active_applications(),
+        "announcements_saved": saved_announcements,
         "dropped_since_last_run": view.dropped,
         "hidden_not_interested": len(view.hidden),
         "matches": [summary_entry(r, view) for r in view.matches],

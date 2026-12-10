@@ -210,7 +210,7 @@ Status is one of:
 - `not_interested`, `rejected` or `withdrawn`: hidden from every later run (`not interested`, `not-interested` and `ni` work too).
 - `cancelled`: the agency cancelled the posting after you applied. Hidden like `withdrawn`, but it records that the agency ended it, not you (`canceled` works too). Your applied date is kept, and a re-posted job comes back under a new control number.
 
-`decide` with no arguments counts your decisions by status, then lists active applications with how many days ago you applied and marks any with no update in 30 days. Every run lists them too, under "Your applications" at the end of the delivered message and in the HTML and Word reports, even after a posting closes and drops out of the search results; the Excel tracker gets an Applications sheet with every application, ended ones included. USAJOBS doesn't share application status, so this is only as current as what you record with `decide`. Set `report.applications = false` to leave it out. Decisions live in `paths.decisions_file`, a CSV you can also edit by hand (`decide` adds the `title`, `agency`, `applied_on` and `decided_on` columns when it writes):
+`decide` with no arguments counts your decisions by status, then lists active applications with how many days ago you applied and marks any with no update in 30 days. Every run lists them too, under "Your applications" at the end of the delivered message and in the HTML and Word reports, even after a posting closes and drops out of the search results; the Excel tracker gets an Applications sheet with every application, ended ones included. USAJOBS doesn't share your application's status, so that is only as current as what you record with `decide`. Set `report.applications = false` to leave it out. Decisions live in `paths.decisions_file`, a CSV you can also edit by hand (`decide` adds the `title`, `agency`, `applied_on` and `decided_on` columns when it writes):
 
 ```csv
 control_number,status,note
@@ -229,6 +229,11 @@ usajobs-monitor decide --listed not_interested --except 812345600 812345700 --no
 `--listed` applies the status to every posting the latest run listed: its matches, watch list and near misses (closing-soon postings are on one of those lists). It skips postings you've already decided (applied, interview, offer, watching or any other status), so an application can't be hidden by accident; `--force` replaces those decisions too. `--except` leaves postings out (separate the numbers with spaces or commas), `--run` takes an earlier run's folder name from `reports/runs` instead of the latest run, and `--dry-run` prints what would change without saving anything. A note, after the status or with `--note`, goes on every posting. Runs made before `--listed` existed record only their top five near misses, so for those it leaves the other near misses alone and says so. `decide` prints what it recorded, what it skipped and why, and any number it didn't recognize.
 
 Each `decide` that changes your decisions writes the file once and keeps the version before the change next to it as `job_decisions.csv.bak` (one copy, replaced by the next change). To undo a bulk change, copy it back.
+
+Two things keep your applications current, and both can be turned off:
+
+- **The announcement's status on USAJOBS.** Each application in progress shows what USAJOBS says about the job itself, such as "USAJOBS: applications under review" or "USAJOBS: job canceled", in "Your applications" and in the `decide` list. That's the job's status, not your application's. When the job was canceled, it suggests the command to record that (`usajobs-monitor decide 812345600 cancelled`); your decision is never changed for you. It's one request to USAJOBS's Historic JOA API, which needs no API key; if it fails, the run goes on without it. USAJOBS doesn't document how quickly this data is updated. Turn it off with `report.application_status = false`.
+- **A saved copy of the announcement.** USAJOBS drops a posting once it closes, so when you mark a job `applied`, `interview` or `offer`, its full announcement is saved in an `announcements` folder next to your decisions file: `812345600.html` to read in a browser (duties, qualifications, requirements, how to apply and the rest) and `812345600.json` with everything USAJOBS sent. Each run saves any application still missing one, while its posting is open. A saved copy is never replaced. Turn it off with `report.save_announcements = false`.
 
 ## 6. Get results delivered
 
@@ -427,6 +432,7 @@ After that it runs on its own. Good to know:
 - **Seen jobs are kept in the Actions cache.** Each run restores the previous run's job history, so NEW and dropped flags work as they do on your own computer, and saves the updated history for the next run. GitHub deletes a cache nobody has used for 7 days, so after a longer gap the next run starts a new baseline: the report says there's no earlier history, and nothing is flagged NEW until the run after it. Nothing is committed back to your repository.
 - **Reports are kept as run artifacts** for 30 days. Set a repository variable `USAJOBS_REPORT_DAYS` to change that (GitHub's limit is 90 days for private repositories).
 - **Decisions.** Edit `search/job_decisions.csv` in the repository (GitHub's web editor is fine) and the next run picks it up.
+- **Saved announcements** go to `search/announcements` on the runner, which isn't kept after the run. To keep copies, mark applications with `decide` on your own computer, or set `report.save_announcements = false` in the workflow's profile so runs don't look postings up for nothing.
 - **Failures.** A run that fails to search or deliver fails the workflow, and GitHub emails you about failed runs by default. Re-running a failed workflow searches again rather than resending the old run.
 - **Inactivity.** GitHub can disable scheduled workflows after 60 days with no repository activity; its documentation says this applies to public repositories. If it happens, re-enable the workflow from the **Actions** tab.
 
@@ -539,7 +545,7 @@ Your API key is tied to your email address. Your profile, decisions file and rep
 
 **What's safe to commit:** code, tests, docs, `examples/usajobs-monitor.example.toml` and the de-personalized files in `profiles/`.
 
-**What never is** (in a public repository): your own config, your resume, `.env` files, `job_decisions.csv` (and its `.bak` copy), `usajobs_job_history.json`, `reports/` (including the run folders and delivery previews) and logs.
+**What never is** (in a public repository): your own config, your resume, `.env` files, `job_decisions.csv` (and its `.bak` copy), `usajobs_job_history.json`, `announcements/` (copies of the jobs you applied to), `reports/` (including the run folders and delivery previews) and logs.
 
 The repo's `.gitignore` already covers the defaults:
 
@@ -560,6 +566,7 @@ job_decisions.csv
 job_decisions.csv.bak
 usajobs_job_history.json
 usajobs_fit_notes*
+announcements/
 resume.*
 reports/
 runs/

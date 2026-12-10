@@ -1,15 +1,17 @@
-"""USAJOBS Search API client: one request with retry, full paging, and the multi-search fan-out."""
+"""USAJOBS Search API client: one request with retry, full paging, and the multi-search fan-out.
+Also the Historic JOA API's announcement status, for your applications."""
 
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request
 
-from . import net
+from . import __version__, net
 from .jobs import job_id, plain_text
 
 USAJOBS_SEARCH_URL = "https://data.usajobs.gov/api/search"
@@ -187,7 +189,8 @@ def search_all_jobs(config: dict[str, Any], *, failures: list[str] | None = None
     return jobs, calls, warnings
 
 
-def fetch_job(control_number: str, credentials: dict[str, str]) -> dict[str, Any] | None:
+def fetch_job(control_number: str, credentials: dict[str, str], *,
+              attempts: int = MAX_ATTEMPTS) -> dict[str, Any] | None:
     """One posting by its control number (the number in its USAJOBS link), or None."""
     number = str(control_number).strip()
     if not number.isdigit():
@@ -196,6 +199,58 @@ def fetch_job(control_number: str, credentials: dict[str, str]) -> dict[str, Any
     # unrelated postings), but a keyword search for the number finds the posting. Ask for
     # the largest page so other postings that mention the number can't push it off page 1.
     payload = fetch_usajobs({"Keyword": number, "ResultsPerPage": RESULTS_PER_PAGE},
-                            credentials["email"], credentials["api_key"])
+                            credentials["email"], credentials["api_key"], attempts=attempts)
     jobs = [descriptor(item) for item in api_items(payload)]
     return next((job for job in jobs if job_id(job) == number), None)
+
+
+# The Historic JOA API (developer.usajobs.gov/api-reference/get-api-historicjoa): every
+# announcement, open or closed, with its position opening status. It needs no API key.
+HISTORIC_JOA_URL = "https://data.usajobs.gov/api/historicjoa"
+STATUS_TIMEOUT = 10
+# A placeholder the API uses for a date it doesn't have ("1900-01-01T00:00:00").
+_NO_DATE_BEFORE = "2000"
+
+
+def _joa_date(value: Any) -> str:
+    """``YYYY-MM-DD`` from the API's date-time, or "" for a missing or placeholder date."""
+    day = str(value or "").strip().partition("T")[0]
+    return day if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) and day >= _NO_DATE_BEFORE else ""
+
+
+def fetch_opening_status(control_numbers: list[str]) -> dict[str, dict[str, str]]:
+    """Each announcement's position opening status ("Accepting applications", "Applications
+    under review", "Job canceled", ...) and dates, keyed by control number, in one request.
+
+    One try with a short timeout, so a slow API doesn't hold up a run. Raises ``RuntimeError``
+    on failure (without the response text); announcements the API doesn't know are left out."""
+    numbers = [str(n).strip() for n in control_numbers if str(n).strip().isdigit()]
+    if not numbers:
+        return {}
+    url = f"{HISTORIC_JOA_URL}?{urlencode({'USAJOBSControlNumbers': ','.join(numbers)})}"
+    request = Request(url, headers={"User-Agent": f"usajobs-monitor/{__version__}", "Accept": "application/json"})
+    try:
+        with urlopen(request, timeout=STATUS_TIMEOUT) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except HTTPError as exc:
+        raise RuntimeError(f"USAJOBS Historic JOA API returned HTTP {exc.code}") from None
+    except (URLError, TimeoutError, OSError) as exc:
+        raise RuntimeError(f"Unable to reach the USAJOBS Historic JOA API ({type(exc).__name__})") from None
+    except ValueError:
+        raise RuntimeError("The USAJOBS Historic JOA API did not answer with JSON") from None
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, list):
+        raise RuntimeError("The USAJOBS Historic JOA API answered without a data list")
+    wanted = set(numbers)
+    found: dict[str, dict[str, str]] = {}
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        number = str(item.get("usajobsControlNumber") or "").strip()
+        status = item.get("positionOpeningStatus")
+        if number in wanted and isinstance(status, str) and status.strip():
+            found[number] = {"status": " ".join(status.split()),
+                             "open_date": _joa_date(item.get("positionOpenDate")),
+                             "close_date": _joa_date(item.get("positionCloseDate")),
+                             "expire_date": _joa_date(item.get("positionExpireDate"))}
+    return found

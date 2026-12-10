@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from usajobs_monitor import cli, profiles
+from usajobs_monitor import api, cli, profiles
 from usajobs_monitor.config import load_settings
 from usajobs_monitor.series import find_series
 from usajobs_monitor.tracking import decision_lines, load_decisions, normalize_status, save_decision
@@ -268,6 +268,12 @@ class DecideTests(unittest.TestCase):
         (self.base / "reports" / "usajobs_job_history.json").write_text(json.dumps(
             {"jobs": {"812345600": {"title": "Budget Analyst", "agency": "Example Agency"}}}))
         self.decisions = self.base / "job_decisions.csv"
+        # Offline: the decide list asks USAJOBS for each application's status, and marking a
+        # job applied looks it up to save a copy (see test_announcements).
+        for name, value in (("fetch_opening_status", {}), ("fetch_job", None)):
+            patcher = patch.object(api, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def cli(self, *argv):
         out, err = io.StringIO(), io.StringIO()
