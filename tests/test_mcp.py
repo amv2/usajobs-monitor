@@ -128,6 +128,22 @@ class ServerTests(unittest.TestCase):
         self.assertNotIn("xyz", str(caught.exception))
 
 
+class ServerRequirementTests(unittest.TestCase):
+    def test_mcp_1x_or_no_mcp_gets_a_clear_error(self):
+        from usajobs_monitor import mcp_server
+        # mcp 1.x has no mcp.server.mcpserver; None in sys.modules makes the import fail the same way.
+        with mock.patch.dict("sys.modules", {"mcp.server.mcpserver": None}):
+            with self.assertRaises(RuntimeError) as caught:
+                mcp_server.build_server(lambda profile: profile)
+        self.assertEqual(str(caught.exception), 'the MCP server needs the mcp extra, with mcp 2 or later: '
+                                                'pip install --upgrade "usajobs-monitor[mcp]"')
+
+    def test_extra_requires_mcp_2(self):
+        import tomllib
+        project = tomllib.loads((Path(__file__).resolve().parent.parent / "pyproject.toml").read_text())["project"]
+        self.assertEqual(project["optional-dependencies"]["mcp"], ["mcp>=2"])
+
+
 class RunIntegrationTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

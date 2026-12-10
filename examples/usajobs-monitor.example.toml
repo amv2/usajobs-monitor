@@ -90,7 +90,8 @@ additional_hiring_paths = []              # e.g. ["vet", "mspouse", "fed-transit
 
 [report]
 title = "USAJOBS Job Monitor"
-formats = ["html", "csv"]   # also "docx" (Word briefing) and "xlsx" (Excel tracker); default ["docx", "xlsx"]
+formats = ["html", "csv"]   # also "docx" (Word briefing) and "xlsx" (Excel tracker); keep it set:
+                            # unset means ["docx", "xlsx"] with a warning, and ["html", "csv"] from 0.6
 # closing_soon_days = 3      # flag jobs closing within this many days; use your longest gap between runs plus 1-2
 # applications = true        # list applications in progress (recorded with `decide`) in messages and reports
 

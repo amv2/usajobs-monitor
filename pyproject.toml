@@ -48,7 +48,7 @@ pdf = ["pdfminer.six>=20260107"]
 anthropic = ["anthropic>=1.15"]
 ai = ["usajobs-monitor[anthropic,pdf]"]
 # Optional MCP server: search_jobs, screen_eligibility, explain_match.
-mcp = ["mcp>=1.10"]
+mcp = ["mcp>=2"]
 
 [project.scripts]
 usajobs-monitor = "usajobs_monitor.cli:main"

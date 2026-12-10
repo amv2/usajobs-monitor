@@ -24,7 +24,7 @@ def cmd_check_config(args: argparse.Namespace) -> int:
     _print_warnings(settings.warnings)
     try:
         from .config import resolve_credentials
-        _print_warnings(resolve_credentials(dict(settings.config)))
+        resolve_credentials(dict(settings.config))
         credentials = "found"
     except ConfigError as exc:
         credentials = "missing (" + "; ".join(exc.errors) + ")"

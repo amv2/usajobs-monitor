@@ -4,8 +4,12 @@ TOML and JSON use the same keys. Validation is hand-rolled so errors name the
 exact setting (``filters.watch_list.grades[0]: expected an integer``) instead
 of failing with a ``KeyError`` deep in a review. Credentials come from the
 ``USAJOBS_EMAIL`` / ``USAJOBS_API_KEY`` environment variables, or from the OS
-keychain when the optional ``keyring`` extra is installed; a ``credentials``
-block in the file is still accepted, with a warning.
+keychain when the optional ``keyring`` extra is installed. A ``credentials``
+block with values in the file is an error (it was a warning before 0.5).
+
+Deprecated settings still work but each use adds a warning that names what to
+do instead and ``DEPRECATED_REMOVAL``, the release that drops them
+(docs/DEPRECATIONS.md lists them).
 """
 
 from __future__ import annotations
@@ -26,6 +30,8 @@ from . import keychain
 
 DEFAULT_CONFIG_NAME = "usajobs-monitor.toml"
 PLACEHOLDER_VALUES = {"", "PUT_YOUR_USAJOBS_API_KEY_HERE", "PUT_YOUR_EMAIL_HERE"}
+CREDENTIAL_ENV = {"email": "USAJOBS_EMAIL", "api_key": "USAJOBS_API_KEY"}
+DEPRECATED_REMOVAL = "0.6"  # the release that removes what 0.5 deprecates
 SERVICE_VALUES = ("competitive", "excepted", "none")
 
 DEFAULT_TEMPORARY_TERMS = [
@@ -106,7 +112,7 @@ OPENAI_LOCAL_HOSTS = ("localhost", "host.docker.internal")
 OPENAI_FORMATS = ("json_schema", "json_object", "none")
 # A model name, never something a tool could read as a flag.
 AI_MODEL_NAME = r"[A-Za-z0-9][\w.:/@-]{0,99}"
-AI_PROVIDER_PATH = r"[A-Za-z_][\w.]*:[A-Za-z_]\w*"  # or "package.module:factory"
+AI_PROVIDER_PATH = r"[A-Za-z_][\w.]*:[A-Za-z_]\w*"  # or "package.module:factory" (deprecated)
 # A profile can't run a program or import code on its own: the person running it must
 # also name that program or factory here, outside the file. Shared profiles stay data.
 AI_ALLOW_ENV = "USAJOBS_ALLOW_AI_PROVIDER"
@@ -222,8 +228,9 @@ class _Checker:
                 self.error(f"{path}.{key}[{index}]", hint or f"does not match {pattern}")
 
 
-def _migrate_old_keys(config: dict[str, Any]) -> None:
-    """Read keys from their pre-package locations (the original usajobs_config.json).
+def _migrate_old_keys(config: dict[str, Any], warnings: list[str]) -> None:
+    """Read keys from their pre-package locations (the original usajobs_config.json),
+    with a deprecation warning for each one used.
 
     New locations win when both are set. ``user_profile.home_zip`` and
     ``rounded_salary_benchmark`` were never used by the search and are dropped.
@@ -232,36 +239,65 @@ def _migrate_old_keys(config: dict[str, Any]) -> None:
         value = config.setdefault(name, {})
         return value if isinstance(value, dict) else None
 
+    def deprecated(old: str, new: str = "") -> None:
+        advice = f"use {new} instead" if new else "it was never used, so remove it"
+        warnings.append(f"{old}: old key; {advice}. Old keys are deprecated and will be removed in "
+                        f"{DEPRECATED_REMOVAL}")
+
     if "resume_folder" in config:
+        deprecated("resume_folder", "paths.resume_folder")
         old = config.pop("resume_folder")
         if (paths := table("paths")) is not None:
             paths.setdefault("resume_folder", old)
-    old_profile = config.pop("user_profile", None)
-    if isinstance(old_profile, dict) and "current_agency" in old_profile:
-        if (profile := table("profile")) is not None:
+    if "user_profile" in config:
+        old_profile = config.pop("user_profile")
+        if not isinstance(old_profile, dict) or not old_profile:
+            deprecated("user_profile", "profile")
+            old_profile = {}
+        for key in old_profile:
+            deprecated(f"user_profile.{key}", "profile.current_agency" if key == "current_agency" else "")
+        if "current_agency" in old_profile and (profile := table("profile")) is not None:
             profile.setdefault("current_agency", old_profile["current_agency"])
     filters = config.get("filters")
     if isinstance(filters, dict) and "current_agency_terms" in filters:
+        deprecated("filters.current_agency_terms", "profile.current_agency_terms")
         old = filters.pop("current_agency_terms")
         if (profile := table("profile")) is not None:
             profile.setdefault("current_agency_terms", old)
 
 
+def file_credential_errors(credentials: Any) -> list[str]:
+    """USAJOBS credentials come only from the environment or the keychain. A value
+    in the file's ``credentials`` block was accepted with a warning until 0.5 and
+    is an error now; empty and placeholder values are still allowed. Never
+    includes a credential value."""
+    if credentials is None:
+        return []
+    if not isinstance(credentials, dict):
+        return ["credentials: expected a table/object"]
+    return [f"credentials.{key}: read only from environment variables or the keychain since 0.5; remove it from "
+            f"the file and set {var}, or save it in the keychain with: usajobs-monitor credentials set {var}"
+            for key, var in CREDENTIAL_ENV.items()
+            if str(credentials.get(key) or "").strip() not in PLACEHOLDER_VALUES]
+
+
 def validate_config(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
     """Return ``(config_with_defaults, warnings)`` or raise ``ConfigError``.
 
-    Credentials are not checked here; ``resolve_credentials`` does that.
+    Credentials in the file are refused here; ``resolve_credentials`` looks up the
+    real ones in the environment and the keychain.
     """
     if not isinstance(raw, Mapping):
         raise ConfigError(["(top level): expected a table/object"])
     config = copy.deepcopy(dict(raw))
     check = _Checker()
-    _migrate_old_keys(config)
+    _migrate_old_keys(config, check.warnings)
 
     check.unknown(config, "", {"version", "credentials", "paths", "profile", "search", "filters",
                                "eligibility", "report", "scoring", "delivery", "target", "ai"})
     if "version" in config and config["version"] != 1:
         check.error("version", "only version 1 is supported")
+    check.errors += file_credential_errors(config.get("credentials"))
 
     paths = check.section(config, "paths")
     check.unknown(paths, "paths", {"reports_dir", "decisions_file", "resume_folder"})
@@ -353,6 +389,10 @@ def validate_config(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
     days = report.get("closing_soon_days")
     if isinstance(days, int) and not isinstance(days, bool) and not 1 <= days <= 14:
         check.error("report.closing_soon_days", "expected 1 to 14")
+    if report.get("formats") is None:
+        check.warnings.append(f'report.formats: not set, so {" and ".join(DEFAULT_REPORT_FORMATS)} are used for now. '
+                              f'Set it explicitly: {json.dumps(list(DEFAULT_REPORT_FORMATS))} keeps these reports; '
+                              f'the default changes to ["html", "csv"] in {DEPRECATED_REMOVAL}')
     check.strings(report, "formats", "report", list(DEFAULT_REPORT_FORMATS))
     formats = report.get("formats")
     if isinstance(formats, list) and all(isinstance(f, str) for f in formats):
@@ -551,9 +591,15 @@ def _check_ai(check: _Checker, config: dict[str, Any]) -> None:
                              "timeout_seconds", "base_url", "response_format"})
     check.string(ai, "provider", path, "anthropic")
     provider = ai.get("provider")
-    if isinstance(provider, str) and provider not in AI_PROVIDERS and not re.fullmatch(AI_PROVIDER_PATH, provider):
-        check.error("ai.provider", "expected " + ", ".join(f'"{name}"' for name in AI_PROVIDERS)
-                    + ', or "package.module:factory"')
+    if isinstance(provider, str) and provider not in AI_PROVIDERS:
+        if not re.fullmatch(AI_PROVIDER_PATH, provider):
+            check.error("ai.provider", "expected " + ", ".join(f'"{name}"' for name in AI_PROVIDERS)
+                        + ', or "package.module:factory"')
+        else:
+            check.warnings.append(f'ai.provider: Python factory providers ("package.module:factory") are deprecated '
+                                  f'and will be removed in {DEPRECATED_REMOVAL}; use provider = "command" with a '
+                                  "program that reads the prompt on standard input and prints the answer "
+                                  "(docs/AI.md, option 7)")
     # The Claude API needs a model; the command-line tools use their own default unless one is set.
     check.string(ai, "model", path, DEFAULT_AI_MODEL if provider == "anthropic" else "")
     model = ai.get("model")
@@ -744,28 +790,19 @@ def ai_provider_hint(ai: Mapping[str, Any]) -> str:
             f"{AI_ALLOW_ENV}={shlex.quote(needed)} in the environment (comma-separate several)")
 
 
-def resolve_credentials(config: dict[str, Any], env: Mapping[str, str] | None = None) -> list[str]:
-    """Put credentials into ``config["credentials"]``, preferring the environment,
-    then the keychain, then the file.
+def resolve_credentials(config: dict[str, Any], env: Mapping[str, str] | None = None) -> None:
+    """Put credentials into ``config["credentials"]`` from the environment, then
+    the keychain. Never from the file: ``file_credential_errors`` refuses that.
 
-    Returns warnings. Never includes a credential value in any message.
+    Never includes a credential value in any message.
     """
     env = keychain.environment() if env is None else env
-    warnings: list[str] = []
-    file_creds = config.get("credentials")
-    if file_creds is not None and not isinstance(file_creds, dict):
-        raise ConfigError(["credentials: expected a table/object"])
-    file_creds = file_creds or {}
-    file_has = {key: str(file_creds.get(key) or "").strip() not in PLACEHOLDER_VALUES for key in ("email", "api_key")}
-    if any(file_has.values()):
-        warnings.append("credentials: found in the config file; prefer the USAJOBS_EMAIL and USAJOBS_API_KEY "
-                        "environment variables so the key never sits in a file")
+    errors = file_credential_errors(config.get("credentials"))
+    if errors:
+        raise ConfigError(errors)
     resolved = {}
-    errors = []
-    for key, var in (("email", "USAJOBS_EMAIL"), ("api_key", "USAJOBS_API_KEY")):
+    for key, var in CREDENTIAL_ENV.items():
         value = str(env.get(var) or "").strip()
-        if value in PLACEHOLDER_VALUES:
-            value = str(file_creds.get(key) or "").strip()
         if value in PLACEHOLDER_VALUES:
             errors.append(f"credentials.{key}: missing; set the {var} environment variable"
                           + keychain.missing_hint(env, var))
@@ -773,7 +810,6 @@ def resolve_credentials(config: dict[str, Any], env: Mapping[str, str] | None = 
     if errors:
         raise ConfigError(errors)
     config["credentials"] = resolved
-    return warnings
 
 
 def read_config_file(path: Path) -> dict[str, Any]:
@@ -796,7 +832,7 @@ def load_settings(path: Path | str, env: Mapping[str, str] | None = None, *,
     config_path = Path(path).expanduser().resolve()
     config, warnings = validate_config(read_config_file(config_path) if raw is None else raw)
     if require_credentials:
-        warnings += resolve_credentials(config, env)
+        resolve_credentials(config, env)
     base = config_path.parent
 
     def resolve(value: str) -> Path:

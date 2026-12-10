@@ -47,7 +47,7 @@ Open `usajobs_digest.html` in `me/reports` inside your [profiles folder](https:/
 - **Optional AI help, off by default.** Each run can add short notes comparing your resume with each match (a fit level, gaps, resume wording to fix) and list stronger fits first without hiding any job, using a subscription you already have through the Claude Code, Codex or Gemini command-line tools, a local model with Ollama, or an API key. [docs/AI.md](https://github.com/amv2/usajobs-monitor/blob/main/docs/AI.md) compares the options. With the `mcp` extra, an AI assistant such as Claude Desktop can search and screen postings through your profile. Nothing in the core needs either one, and your resume is sent only when you turn that on.
 - **Sets itself up.** `usajobs-monitor init` asks a few questions and writes your profile, with starting eligibility for your applicant type: current federal employee, excepted service, veteran, military spouse, student, recent graduate, former federal employee, Schedule A, or the general public.
 
-Output is your choice of an HTML digest (`usajobs_digest.html`), a CSV of every job reviewed (`usajobs_jobs.csv`), a Word briefing (`usajobs_briefing.docx`) and an Excel tracker (`usajobs_tracker.xlsx`), plus a `usajobs_last_run.json` summary. Profiles written by `init` use HTML and CSV; older profiles keep Word and Excel until you set [`report.formats`](https://github.com/amv2/usajobs-monitor/blob/main/docs/CONFIG_REFERENCE.md#report-and-scoring).
+Output is your choice of an HTML digest (`usajobs_digest.html`), a CSV of every job reviewed (`usajobs_jobs.csv`), a Word briefing (`usajobs_briefing.docx`) and an Excel tracker (`usajobs_tracker.xlsx`), plus a `usajobs_last_run.json` summary. Profiles written by `init` use HTML and CSV. A profile without [`report.formats`](https://github.com/amv2/usajobs-monitor/blob/main/docs/CONFIG_REFERENCE.md#report-and-scoring) still gets Word and Excel, with a warning: that default becomes HTML and CSV in 0.6.
 
 ## Requirements
 
@@ -73,7 +73,7 @@ The package is on [PyPI](https://pypi.org/project/usajobs-monitor/). [pipx](http
 pipx install usajobs-monitor
 ```
 
-Add optional extras in brackets, for example `pipx install "usajobs-monitor[keyring]"` for the system keychain (step 3), `[ai]` for resume fit notes (a CLI or local model needs only `[pdf]`, for a PDF resume) or `[mcp]` for the MCP server (step 8). To add an extra later, run `pipx install --force` with the new list. `pipx upgrade usajobs-monitor` updates it.
+Add optional extras in brackets, for example `pipx install "usajobs-monitor[keyring]"` for the system keychain (step 3), `[ai]` for resume fit notes (a CLI or local model needs only `[pdf]`, for a PDF resume) or `[mcp]` for the MCP server (step 8). To add an extra later, run `pipx install --force` with the new list. `pipx upgrade usajobs-monitor` updates it. Settings that are going away, and the release that removes each, are listed in [docs/DEPRECATIONS.md](https://github.com/amv2/usajobs-monitor/blob/main/docs/DEPRECATIONS.md); `check-config` warns about any your profile uses.
 
 With [uv](https://docs.astral.sh/uv/): `uv tool install usajobs-monitor`. With plain pip, use a virtual environment:
 
@@ -103,7 +103,7 @@ usajobs-monitor --help
 
 ## 3. Add your credentials
 
-Set them as environment variables. The tool reads `USAJOBS_EMAIL` and `USAJOBS_API_KEY` and these take precedence over anything in a config file.
+Set them as environment variables (or save them in your keychain, below). The tool reads `USAJOBS_EMAIL` and `USAJOBS_API_KEY`. They can't go in a config file: since 0.5 a `[credentials]` block with values is an error that names the variable to set instead.
 
 macOS / Linux (add to `~/.zshrc`, `~/.bashrc` or a file you `source` before running):
 
@@ -503,7 +503,7 @@ usajobs-monitor fit 812345600             # sends it and prints the note
 pip install -e ".[mcp]"     # or: pipx install --force "usajobs-monitor[mcp]"
 ```
 
-Then add it to your MCP client. For Claude Desktop, in `claude_desktop_config.json`:
+The extra installs the [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) 2.x; mcp 1.x isn't supported since 0.5. Then add it to your MCP client. For Claude Desktop, in `claude_desktop_config.json`:
 
 ```json
 {
@@ -561,7 +561,7 @@ __pycache__/
 Good habits:
 
 - **Keep your profile outside the repo**, for example in `~/usajobs/`, and pass it with `--config`. Then nothing personal can be committed by accident, whatever the `.gitignore` says.
-- **Keep credentials in environment variables or your keychain**, never in the profile. The tool reads `USAJOBS_EMAIL` and `USAJOBS_API_KEY` from the environment (or the keychain, with the `keyring` extra), and `check-config` warns if it finds them in the file. Delivery secrets (SMTP password, webhook URLs, ntfy topic) and the AI provider's API key are read only from the environment or the keychain; the config file can't hold them at all.
+- **Keep credentials in environment variables or your keychain**, never in the profile. The tool reads `USAJOBS_EMAIL` and `USAJOBS_API_KEY`, delivery secrets (SMTP password, webhook URLs, ntfy topic) and the AI provider's API key only from the environment or the keychain (with the `keyring` extra). The config file can't hold any of them: a value there is an error that names the variable to set instead.
 - **Check before your first push:** `git status --ignored` lists what's being ignored, and `git ls-files` lists what's tracked. Your config and data files should appear only in the first.
 - **Add a secret scanner** if you contribute often. [gitleaks](https://github.com/gitleaks/gitleaks) works as a pre-commit hook, and GitHub's secret scanning and push protection can be turned on under the repository's **Settings → Code security**.
 - **The tool never logs your key.** Errors name the setting that's missing or wrong, not its value. If you report a bug, paste `check-config` output rather than your config file.

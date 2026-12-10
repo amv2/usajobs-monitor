@@ -72,7 +72,7 @@ class FakeProvider:
 
 class AiConfigTests(unittest.TestCase):
     def test_defaults_keep_ai_off_and_resume_unsent(self):
-        config, warnings = validate_config(BASE)
+        config, warnings = validate_config({**BASE, "report": {"formats": ["html"]}})
         ai = config["ai"]
         self.assertEqual((ai["fit_notes"], ai["send_resume"], ai["provider"], ai["model"]),
                          (False, False, "anthropic", "claude-opus-5-5"))
@@ -83,6 +83,22 @@ class AiConfigTests(unittest.TestCase):
             validate_config({**BASE, "ai": {"api_key": "sk-secret"}})
         self.assertIn("ai.api_key", str(caught.exception))
         self.assertNotIn("sk-secret", str(caught.exception))
+
+    def test_python_factory_provider_is_deprecated(self):
+        def warnings_for(provider):
+            ai = {"provider": provider, **({"command": [provider]} if provider == "command" else {})}
+            with mock.patch.dict(os.environ, {"USAJOBS_ALLOW_AI_PROVIDER": provider}):
+                config, warnings = validate_config({**BASE, "report": {"formats": ["html"]}, "ai": ai})
+            self.assertEqual(config["ai"]["provider"], provider)  # still accepted until 0.6
+            return warnings
+
+        self.assertEqual(warnings_for("my_package.my_module:make_provider"), [
+            'ai.provider: Python factory providers ("package.module:factory") are deprecated and will be removed '
+            'in 0.6; use provider = "command" with a program that reads the prompt on standard input and prints '
+            "the answer (docs/AI.md, option 7)"])
+        for provider in ("command", "claude-cli", "anthropic"):
+            with self.subTest(provider=provider):
+                self.assertFalse(any("deprecated" in w for w in warnings_for(provider)))
 
     def test_bad_values_name_the_setting(self):
         with self.assertRaises(ConfigError) as caught:
@@ -1002,7 +1018,7 @@ class OpenAIProviderTests(unittest.TestCase):
         raw = {"provider": "openai", "model": "gpt-5", **values}
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("USAJOBS_ALLOW_AI_PROVIDER", None)
-            config, warnings = validate_config({**BASE, "ai": raw})
+            config, warnings = validate_config({**BASE, "report": {"formats": ["html"]}, "ai": raw})
         return config["ai"], warnings
 
     def serve(self, *replies):
