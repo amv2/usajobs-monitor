@@ -14,6 +14,7 @@ from .config import CLOSING_SOON_DAYS
 from .jobs import (GS_SCALE_PAY_PLANS, close_date, grade_numbers, job_id, job_pay_plans, job_url, plain_text,
                    salary_upper)
 from .reasons import Code, code_of, is_hard_no
+from .reposts import EARLIER_POSTINGS, Link, earlier_postings, links_text, posting_facts, same_job_links
 from .review import VERIFY_ELIGIBILITY_FLAG, ReviewResult, needs_eligibility_check
 
 HISTORY_NAME = "usajobs_job_history.json"
@@ -90,6 +91,16 @@ def is_watch_candidate(result: ReviewResult, config: dict[str, Any]) -> bool:
         return False
     numbers = grade_numbers(result.job)
     return bool(numbers) and any(min(numbers) <= grade <= max(numbers) for grade in grades)
+
+
+def hidden_as_repost(number: str, links: list[Link], decisions: dict[str, dict[str, str]]) -> bool:
+    """With ``filters.hide_reposts_of_not_interested``: whether a twin or re-post of a posting you
+    marked not interested is hidden like it. Not when you made a decision on this posting itself,
+    or are following another posting of the same job (applied, interview, offer or watching)."""
+    if number in decisions:
+        return False
+    statuses = {decisions[link.control_number]["status"] for link in links if link.control_number in decisions}
+    return "not_interested" in statuses and not statuses & (ACTIVE_STATUSES | {"watching"})
 
 
 def iso_date(value: Any) -> str:
@@ -377,11 +388,16 @@ class RunView:
     failed_searches: list[str] = field(default_factory=list)
     # Your applications (see ``applications``), empty when report.applications is off.
     applications: list[dict[str, Any]] = field(default_factory=list)
+    # Twins and re-posts of each posting, by control number (see reposts.py).
+    same_job: dict[str, list[Link]] = field(default_factory=dict)
+    # Postings hidden as twins or re-posts of ones you marked not interested
+    # (filters.hide_reposts_of_not_interested), counted apart from ``hidden``.
+    hidden_reposts: list[ReviewResult] = field(default_factory=list)
 
     def list_of(self, result: ReviewResult) -> str:
         """The list a posting landed on: "hidden", "match", "watch" or "near_miss", else "excluded"."""
-        for name, items in (("hidden", self.hidden), ("match", self.matches), ("watch", self.watch),
-                            ("near_miss", self.near)):
+        for name, items in (("hidden", [*self.hidden, *self.hidden_reposts]), ("match", self.matches),
+                            ("watch", self.watch), ("near_miss", self.near)):
             if any(r is result for r in items):
                 return name
         return "excluded"
@@ -401,6 +417,13 @@ class RunView:
     def fit_gap_text(self, result: ReviewResult) -> str:
         return self.fit_gaps.get(job_id(result.job), "")
 
+    def same_job_text(self, result: ReviewResult) -> str:
+        """'also posted as #812345602' or 're-posted (earlier #812345600, you marked it not
+        interested)': other postings of the same job, or "" when there are none."""
+        links = self.same_job.get(job_id(result.job), [])
+        return links_text(links, {link.control_number: status_label(self.decisions[link.control_number]["status"])
+                                  for link in links if link.control_number in self.decisions})
+
     def rank_by_fit(self) -> None:
         """Sort each list by AI fit level, keeping the current order within a level.
         Nothing is removed: low fits move to the bottom of their list."""
@@ -411,8 +434,12 @@ class RunView:
         self.watch = sorted(self.watch, key=key)
         self.near = sorted(self.near, key=key)
 
-    def flag_text(self, result: ReviewResult) -> str:
-        return ", ".join(self.flags.get(job_id(result.job), []))
+    def flag_text(self, result: ReviewResult, *, same_job: bool = False) -> str:
+        """"NEW, CLOSING SOON", followed with ``same_job`` by other postings of the same job:
+        "NEW; also posted as #812345602"."""
+        text = ", ".join(self.flags.get(job_id(result.job), []))
+        linked = self.same_job_text(result) if same_job else ""
+        return "; ".join(part for part in (text, linked) if part)
 
     def your_status(self, result: ReviewResult) -> str:
         return decision_text(self.decisions.get(job_id(result.job)))
@@ -522,7 +549,13 @@ def build_view(results: list[ReviewResult], config: dict[str, Any], history: dic
     """
     partial = bool(failed_searches)
     hidden_ids = {number for number, d in decisions.items() if d["status"] in HIDDEN_STATUSES}
+    # Twins and re-posts: the same job under other control numbers, in this run or its history.
+    same_job = same_job_links([r.job for r in results], history, today)
+    repost_ids = ({number for number, links in same_job.items() if hidden_as_repost(number, links, decisions)}
+                  if config["filters"].get("hide_reposts_of_not_interested") else set())
     hidden = [r for r in results if job_id(r.job) in hidden_ids]
+    hidden_reposts = [r for r in results if job_id(r.job) in repost_ids]
+    hidden_ids |= repost_ids
     visible = [r for r in results if job_id(r.job) not in hidden_ids]
     matches = sorted((r for r in visible if r.kept), key=lambda r: r.score, reverse=True)
     watch = sorted((r for r in visible if is_watch_candidate(r, config)), key=lambda r: -r.score)
@@ -605,12 +638,15 @@ def build_view(results: list[ReviewResult], config: dict[str, Any], history: dic
             # Tells a posting that aged out of the search window from one taken down early.
             "posted_date": str(r.job.get("PublicationStartDate", "")),
             "url": job_url(r.job),
+            **posting_facts(r.job),
         }
     new_history = {"version": 1, "run_marker": run_marker, "updated": today.isoformat(), "jobs": jobs}
+    new_history[EARLIER_POSTINGS] = earlier_postings(history, jobs, decisions, today)
     in_run = {number: jobs[number]["list"] for number in current_ids}
     apps = (applications(decisions, today, jobs, in_run, statuses=statuses)
             if config["report"]["applications"] else [])
     return RunView(matches, watch, near, hidden, dropped, flags, decisions, baseline, new_history,
+                   same_job=same_job, hidden_reposts=hidden_reposts,
                    closing_days=closing_days, closing_soon_days=window,
                    closing_from_history=closing_beyond_window(previous, still_open, decisions, today, window),
                    failed_searches=list(failed_searches or []), applications=apps)

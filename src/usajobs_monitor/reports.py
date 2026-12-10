@@ -35,6 +35,7 @@ from .jobs import (
 from .config import current_salary, target_label
 from .presets import preset_labels
 from .reasons import code_of
+from .reposts import HIDDEN_REPOSTS_LABEL
 from .review import SENIOR_EXECUTIVE_PAY_PLANS, ReviewResult, applicant_label, target_agency_hit
 from .tracking import (FIT_LABELS, STALE_DAYS, RunView, application_text, baseline_text, closes_in_text,
                        incomplete_text, near_miss_reason_text, status_label, watch_list_label)
@@ -196,6 +197,9 @@ def active_filters_text(config: dict[str, Any], decisions_name: str) -> list[str
 
     lines.append(f"Your decisions: postings marked not interested, rejected, withdrawn or cancelled in {decisions_name} "
                  "are hidden; applied, interview, offer and watching postings are flagged.")
+    if filters.get("hide_reposts_of_not_interested"):
+        lines[-1] += (" Twins and re-posts of a job you marked not interested (the same organization, series, "
+                      "grade range and title, and a shared location) are hidden too.")
     ai = config.get("ai") or {}
     if ai.get("rank") and ai.get("fit_notes") and ai.get("send_resume") is True:
         lines.append("AI ranking: within each list, postings the AI rated a stronger fit come first, "
@@ -249,6 +253,8 @@ def add_job_paragraph(doc: Any, result: ReviewResult, view: RunView, *, reason: 
     p.add_run(f"\nDetails: {details_display(job)}")
     if view.your_status(result):
         p.add_run(f"\nYour status: {view.your_status(result)}")
+    if view.same_job_text(result):
+        p.add_run(f"\nSame job: {view.same_job_text(result)}")
     if view.fit_text(result):
         summary = view.fit_summaries.get(job_id(job), "")
         p.add_run(f"\nAI fit: {view.fit_text(result)}" + (f". {summary}" if summary else ""))
@@ -329,6 +335,8 @@ def write_word(path: Path, results: list[ReviewResult], config: dict[str, Any], 
         summary.add_run(f"\n{incomplete_text(view.failed_searches)}").bold = True
     if view.hidden:
         summary.add_run(f"\nHidden by your decisions: {len(view.hidden)}")
+    if view.hidden_reposts:
+        summary.add_run(f"\n{HIDDEN_REPOSTS_LABEL}: {len(view.hidden_reposts)}")
     if note := resume_note(resumes, len(view.fits)):
         summary.add_run(f"\n{note}")
 
@@ -420,7 +428,7 @@ def excel_row(status: str, result: ReviewResult, view: RunView, reasons: str) ->
         job.get("DepartmentName", ""), pay_plan_display(job), grade_display(job),
         promotion_potential_display(job), occupational_series_display(job), location_display(job),
         salary_display(job), job.get("ApplicationCloseDate", ""), job_url(job), reasons,
-        result.eligibility_basis, view.flag_text(result), view.your_status(result), job_id(job),
+        result.eligibility_basis, view.flag_text(result, same_job=True), view.your_status(result), job_id(job),
         view.fit_text(result), view.fit_gap_text(result),
     ]
 
@@ -558,6 +566,7 @@ def write_excel(path: Path, results: list[ReviewResult], config: dict[str, Any],
         ("Dropped since last run", len(view.dropped)),
         *([("Incomplete run", incomplete_text(view.failed_searches))] if view.failed_searches else []),
         ("Hidden by your decisions", len(view.hidden)),
+        *([(HIDDEN_REPOSTS_LABEL, len(view.hidden_reposts))] if view.hidden_reposts else []),
         *([("Applications in progress", len(view.active_applications()))] if view.applications else []),
         *([("Resumes", note)] if note else []),
         ("Salary rule", f"Upper salary must exceed {_money(config['filters'].get('salary_upper_must_exceed'))}"),
@@ -603,6 +612,7 @@ def summary_entry(result: ReviewResult, view: RunView, *, with_reasons: bool = F
         "eligibility_basis": result.eligibility_basis,
         "flags": view.flags.get(job_id(job), []),
         "your_status": view.your_status(result),
+        "same_job": view.same_job_text(result),
         "ai_fit": view.fit_text(result),
         "ai_gaps": view.fit_gap_text(result),
         "ai_level": FIT_LABELS.get(view.fits.get(job_id(job), ""), ""),
@@ -701,6 +711,8 @@ def _html_job(result: ReviewResult, view: RunView, reason: str = "", current_pay
     ]
     if view.your_status(result):
         facts.append(("Your status", view.your_status(result)))
+    if view.same_job_text(result):
+        facts.append(("Same job", view.same_job_text(result)))
     if view.fit_text(result):
         summary = view.fit_summaries.get(job_id(job), "")
         facts.append(("AI fit", view.fit_text(result) + (f". {summary}" if summary else "")))
@@ -776,7 +788,9 @@ def write_html(path: Path, results: list[ReviewResult], config: dict[str, Any], 
     else:
         body.append(f'<p style="{HTML_STYLE["muted"]}">New since last run: {view.new_count(view.matches)} matches, '
                     f"{view.new_count(view.watch)} watch list, {view.new_count(view.near)} near misses. "
-                    f"Dropped: {len(view.dropped)}. Hidden by your decisions: {len(view.hidden)}.</p>")
+                    f"Dropped: {len(view.dropped)}. Hidden by your decisions: {len(view.hidden)}."
+                    + (f" {esc(HIDDEN_REPOSTS_LABEL)}: {len(view.hidden_reposts)}." if view.hidden_reposts else "")
+                    + "</p>")
 
     def section(heading: str, note: str, items: list[str], empty: str) -> None:
         body.append(f'<h2 style="{HTML_STYLE["h2"]}">{esc(heading)}</h2>')

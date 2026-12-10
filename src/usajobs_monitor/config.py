@@ -348,7 +348,7 @@ def validate_config(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
                                        "mismatch_job_series", "excluded_job_series", "exclude_senior_executive",
                                        "excluded_pay_plans", "senior_executive_terms", "temporary_terms",
                                        "require_telework", "require_remote", "exclude_clearances", "max_travel",
-                                       "supervisory"})
+                                       "supervisory", "hide_reposts_of_not_interested"})
     check.number(filters, "salary_upper_must_exceed", "filters", 0)
     check.number(filters, "near_miss_upper_salary_must_exceed", "filters", 0)
     check.number(filters, "near_miss_min_gs_grade", "filters", None, integer=True)
@@ -362,6 +362,8 @@ def validate_config(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
     check.strings(filters, "senior_executive_terms", "filters", DEFAULT_SENIOR_EXECUTIVE_TERMS)
     check.strings(filters, "temporary_terms", "filters", DEFAULT_TEMPORARY_TERMS)
     _check_posting_details(check, filters, search)
+    # Off by default: twins and re-posts are only marked, never hidden, unless you ask.
+    check.boolean(filters, "hide_reposts_of_not_interested", "filters", False)
     watch = filters.get("watch_list")
     if watch is None:
         filters["watch_list"] = {}

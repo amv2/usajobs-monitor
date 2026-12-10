@@ -83,6 +83,11 @@ excluded_pay_plans   = []                 # extra pay plans to treat as executiv
 #                                            # "50% or less", "75% or less" or "76% or greater"
 # supervisory        = "exclude"             # "any" (default), "only" or "exclude"; judged from the title
 
+# One job posted twice (public and federal-employee announcements) or re-posted later is
+# always marked "also posted as #..." or "re-posted (earlier #...)". Set this to also hide
+# it when you marked another posting of the same job not_interested.
+# hide_reposts_of_not_interested = true
+
 # Watch list: relevant postings at these pay plans and grades that failed ONLY the pay rule.
 # With match = "above_grade" the target fills this in for you.
 [filters.watch_list]

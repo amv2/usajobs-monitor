@@ -17,7 +17,7 @@ Template: [examples/usajobs-monitor.example.toml](../examples/usajobs-monitor.ex
 3. **Match**: no reasons.
 4. **Watch list**: the *only* reason is pay, and the posting's grade range includes a `watch_list` grade at a `watch_list` pay plan.
 5. **Near miss**: failed only on pay, eligibility route, or appointment type, and clears the near-miss pay and grade floors. Any **hard-no** reason (mismatch, executive, excluded series, another agency's internal posting, no role signal, a posting-detail filter) keeps it off this list.
-6. **Hidden**: anything marked `not_interested`, `rejected`, `withdrawn` or `cancelled` in the decisions file, whatever its list.
+6. **Hidden**: anything marked `not_interested`, `rejected`, `withdrawn` or `cancelled` in the decisions file, whatever its list. With `filters.hide_reposts_of_not_interested`, also a twin or re-post of a posting you marked `not_interested` (see "Twins and re-posts" under `[filters]`).
 
 ## Credentials (environment or keychain)
 
@@ -137,6 +137,18 @@ USAJOBS search results carry a few work-arrangement details the API reference do
 | `supervisory` | `"any"` | `"only"` keeps only supervisory positions; `"exclude"` drops them. The search API has no supervisory flag, so this follows the title: OPM titles supervisory positions "Supervisory …" (a "Supervisor" title counts too). A working title such as "Branch Chief" that doesn't say so counts as not supervisory. |
 
 The reports also show relocation expenses paid, drug testing, the number of openings (a count, or USAJOBS' "Few" or "Many") and how the announcement closes (closing date, open continuous, or an applicant cut-off that can close it early). The run summary (`usajobs_last_run.json`) gives each listed job's details as `posting_details` (flags are `"yes"`, `"no"` or `"unknown"`) and its message tags as `tags`.
+
+**Twins and re-posts**
+
+Agencies often post one job twice at once under two control numbers (an announcement open to the public and one for current federal employees), or post it again under a new control number after the first one closes. Every run marks these, whatever the setting below: a twin gets "Same job: also posted as #812345602" and a re-post "Same job: re-posted (earlier #812345600, you marked it not interested)", naming your decision on the other posting when you made one. The note is in the HTML and Word reports, in the `Flags` column of the Excel tracker and the CSV, in delivered messages, and as `same_job` on each job in `usajobs_last_run.json`.
+
+Two postings are the same job only when they match exactly: the same organization (its organization code, or the agency name when a posting has none), occupational series, pay plan and grade range, and title (ignoring case, spacing and punctuation), with at least one location in common. A twin is open at the same time; a re-post opens within 180 days after the earlier posting closed. Nothing is merged: each posting keeps its own control number, decision and history entry. A posting cancelled and re-posted before its original close date is marked as a twin, and two separate vacancies posted with identical details are marked too, so check the announcements.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `hide_reposts_of_not_interested` | `false` | Hide a twin or re-post of a posting you marked `not_interested`, as that posting is hidden. Not when you made a decision on the twin or re-post itself, or marked another posting of the same job `applied`, `interview`, `offer` or `watching`. Only `not_interested` carries over: after `rejected`, `withdrawn` or `cancelled`, a re-post is a new chance, so it stays listed with that status in its note. The reports count these on their own line ("Hidden as twins or re-posts of jobs you marked not interested"), and `usajobs_last_run.json` as `hidden_reposts_of_not_interested`. |
+
+To recognize them, the run history (`usajobs_job_history.json`) records each posting's announcement number (`PositionID`), organization code, series, grade range, locations and posting date, and keeps postings a run listed or hid, or that you decided on, under `earlier_postings` until 180 days after they close. History written by earlier versions doesn't have these details, so a posting last seen before you upgraded isn't recognized as the earlier one; twins in the same run always are. Older versions can still read the new history file.
 
 ## `[eligibility]`
 

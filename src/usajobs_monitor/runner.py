@@ -190,6 +190,8 @@ def run_search(settings: Settings, output_dir: Path, *, today: date | None = Non
         "announcements_saved": saved_announcements,
         "dropped_since_last_run": view.dropped,
         "hidden_not_interested": len(view.hidden),
+        # filters.hide_reposts_of_not_interested: twins and re-posts of postings you marked not interested.
+        "hidden_reposts_of_not_interested": len(view.hidden_reposts),
         "matches": [summary_entry(r, view) for r in view.matches],
         "watch_list": [summary_entry(r, view, with_reasons=True) for r in view.watch],
         "top_near_misses": [summary_entry(r, view, with_reasons=True) for r in view.near[:5]],
