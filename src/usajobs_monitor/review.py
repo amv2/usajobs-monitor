@@ -23,12 +23,14 @@ from .jobs import (
     job_category_codes,
     job_pay_plans,
     mapping_list,
+    plain_text,
     posting_details,
     salary_upper,
     series_label,
 )
 from .presets import HIRING_PATHS
 from .reasons import Code, Reason
+from .reposts import title_key
 
 # SES and its equivalents (USAJOBS pay plan code list). Agency-specific
 # executive plans such as FDIC EM/EO or FHFA LL go in filters.excluded_pay_plans.
@@ -251,6 +253,29 @@ def occupational_mismatch(job: dict[str, Any], terms: list[str], series: list[st
     return bool(set(job_category_codes(job)) & {str(code).strip() for code in series})
 
 
+def agency_name_matches(name: str, entry: str) -> bool:
+    """Whether a ``filters.excluded_agencies`` entry names ``name``. The whole name must match,
+    ignoring case, spacing and punctuation, so "Navy" doesn't match "Department of the Navy".
+    A trailing "*" matches any ending, as in ``mismatch_terms``: "Defense *" matches
+    "Defense Logistics Agency"."""
+    prefix = entry.strip().endswith("*")
+    pattern = term_pattern(title_key(entry) + ("*" if prefix else ""))
+    if pattern is None:
+        return False
+    key = title_key(name)
+    return bool(pattern.match(key) if prefix else pattern.fullmatch(key))
+
+
+def excluded_agency_reason(job: dict[str, Any], entries: list[str]) -> Reason | None:
+    """``filters.excluded_agencies``: the posting's department or hiring agency (``OrganizationName``)
+    is one you never want to see. The reason names the posting's own name that matched."""
+    for key in ("DepartmentName", "OrganizationName"):
+        name = " ".join(plain_text(as_text(job.get(key))).split())
+        if name and any(agency_name_matches(name, entry) for entry in entries):
+            return Reason(Code.EXCLUDED_AGENCY, f"excluded agency: {name}")
+    return None
+
+
 def appointment_type_reason(job: dict[str, Any], temporary_terms: list[str]) -> Reason | None:
     """Decide permanence from the appointment-type code, not announcement boilerplate.
 
@@ -413,6 +438,10 @@ def review_job(job: dict[str, Any], config: dict[str, Any]) -> ReviewResult:
         label = series_label(job, code)
         text_label = f"excluded occupational/job series {code} ({label})" if label else f"excluded occupational/job series {code}"
         reasons.append(Reason(Code.EXCLUDED_SERIES, text_label))
+
+    agency_reason = excluded_agency_reason(job, filters.get("excluded_agencies", []))
+    if agency_reason:
+        reasons.append(agency_reason)
 
     reasons.extend(posting_detail_reasons(job, filters))
 
