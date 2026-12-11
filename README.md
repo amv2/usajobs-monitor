@@ -377,6 +377,7 @@ Each release's notes are on the [releases page](https://github.com/amv2/usajobs-
 | [v0.4.5](https://github.com/amv2/usajobs-monitor/releases/tag/v0.4.5) | A fit note whose answer can't be read is asked for once more, and the unreadable answer is kept in the run folder (`usajobs_fit_raw_<control number>.txt`, never sent) so the cause can be found |
 | [v0.5.0](https://github.com/amv2/usajobs-monitor/releases/tag/v0.5.0) | Decisions for many postings at once (`decide --listed`), each application's status on USAJOBS and a saved copy of its announcement, posting details (telework, remote, clearance, travel, supervisory) with optional filters, twin and re-post detection, optional searches by job series and agency, a webhook channel, an optional calendar file, number and date columns in the Excel tracker, clearer failure reasons, run-folder cleanup (`report.keep_runs`), and Python 3.15 support with a lighter PDF reader. USAJOBS credentials in the config file are now an error |
 | [v0.5.1](https://github.com/amv2/usajobs-monitor/releases/tag/v0.5.1) | An optional filter that drops postings from departments or agencies you never want to see (`filters.excluded_agencies`, whole names as USAJOBS shows them, `*` for any ending) |
+| [v0.5.2](https://github.com/amv2/usajobs-monitor/releases/tag/v0.5.2) | An optional setting for a long master resume (`ai.resume_is_master`): fit notes judge the experience it shows without counting its length, or a posting's page limit, against it, and say what a tailored version should lead with |
 
 ### Possible next
 
