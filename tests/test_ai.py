@@ -462,6 +462,38 @@ class FitNoteTests(unittest.TestCase):
         outcome = fit.run_fit_notes(settings, view, self.out, date(2026, 10, 19), again)
         self.assertEqual((outcome["notes"], outcome["from_cache"], again.calls), (2, 2, []))
 
+    def test_master_resume_setting_changes_the_instructions_and_the_cache(self):
+        self.assertIs(self.settings().config["ai"]["resume_is_master"], False)
+        self.assertEqual(fit.system_prompt(False), fit.SYSTEM_PROMPT)
+        self.assertIn("do not count its length, or a page limit in the posting, against it", fit.system_prompt(True))
+        self.assertTrue(fit.system_prompt(True).startswith(fit.SYSTEM_PROMPT + "\n\nThe resume is"))
+        # Off, the key is the one used before the setting existed, so saved notes still count.
+        self.assertEqual(fit.cache_key("1", "resume", "fake"), fit.cache_key("1", "resume", "fake", False))
+        self.assertNotEqual(fit.cache_key("1", "resume", "fake"), fit.cache_key("1", "resume", "fake", True))
+
+        settings = self.settings()
+        view = self.view(settings, [job("1")])
+        plain = FakeProvider()
+        fit.run_fit_notes(settings, view, self.out, date(2026, 10, 17), plain)
+        self.assertEqual(plain.calls[0][0], fit.SYSTEM_PROMPT)
+        # A note written without the setting isn't reused with it, and the other way round.
+        settings.reports_dir.mkdir()
+        (settings.reports_dir / fit.FIT_CACHE_NAME).write_text((self.out / fit.FIT_CACHE_NAME).read_text())
+        master_settings = self.settings(resume_is_master=True)
+        master = FakeProvider()
+        outcome = fit.run_fit_notes(master_settings, view, self.out, date(2026, 10, 18), master)
+        self.assertEqual((outcome["notes"], outcome["from_cache"]), (1, 0))
+        self.assertEqual(master.calls[0][0], fit.system_prompt(True))
+        (settings.reports_dir / fit.FIT_CACHE_NAME).write_text((self.out / fit.FIT_CACHE_NAME).read_text())
+        again = FakeProvider()
+        outcome = fit.run_fit_notes(master_settings, view, self.out, date(2026, 10, 19), again)
+        self.assertEqual((outcome["from_cache"], again.calls), (1, []))
+
+    def test_master_resume_setting_must_be_true_or_false(self):
+        with self.assertRaises(ConfigError) as caught:
+            self.settings(resume_is_master="yes")
+        self.assertIn("ai.resume_is_master", str(caught.exception))
+
     def test_notes_carry_the_report_title(self):
         for title, heading in (("Budget jobs", "# Resume fit notes: Budget jobs"),
                                ("", "# Resume fit notes: USAJOBS Job Monitor")):

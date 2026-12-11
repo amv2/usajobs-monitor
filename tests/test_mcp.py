@@ -225,6 +225,13 @@ class FitCommandTests(unittest.TestCase):
         self.assertIn("RESUME BODY", out)
         make.assert_not_called()
 
+    def test_preview_shows_the_master_resume_instructions(self):
+        _, plain, _ = self.run_cli({}, "--preview")
+        self.assertNotIn("master resume", plain)
+        code, out, _ = self.run_cli({"resume_is_master": True}, "--preview")
+        self.assertEqual(code, 0)
+        self.assertIn("The resume is the person's master resume", out)
+
     def test_refuses_to_send_without_consent(self):
         with mock.patch.object(fit, "make_provider") as make:
             code, _, err = self.run_cli({})
