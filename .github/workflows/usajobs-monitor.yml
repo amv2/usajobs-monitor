@@ -1,4 +1,4 @@
-# Runs usajobs-monitor on GitHub's servers. Setup: README, "GitHub Actions".
+# Runs usajobs-monitor on GitHub's servers. Setup: docs/GITHUB_ACTIONS.md.
 #
 # Use this only in a PRIVATE copy of the repository: your profile, decisions
 # file and reports describe your job search. The job refuses to run in a

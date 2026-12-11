@@ -55,7 +55,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # With the extras the README tells Docker users to build with.
+      # With the extras docs/DOCKER.md tells Docker users to build with.
       - name: Build the image
         run: docker build --build-arg EXTRAS=ai,mcp -t usajobs-monitor:ci .
 
