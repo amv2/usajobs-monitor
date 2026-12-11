@@ -353,7 +353,7 @@ def validate_config(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
                                        "mismatch_job_series", "excluded_job_series", "exclude_senior_executive",
                                        "excluded_pay_plans", "senior_executive_terms", "temporary_terms",
                                        "require_telework", "require_remote", "exclude_clearances", "max_travel",
-                                       "supervisory", "hide_reposts_of_not_interested"})
+                                       "supervisory", "hide_reposts_of_not_interested", "excluded_agencies"})
     check.number(filters, "salary_upper_must_exceed", "filters", 0)
     check.number(filters, "near_miss_upper_salary_must_exceed", "filters", 0)
     check.number(filters, "near_miss_min_gs_grade", "filters", None, integer=True)
@@ -361,6 +361,9 @@ def validate_config(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
     check.strings(filters, "mismatch_terms", "filters", [])
     check.strings(filters, "mismatch_job_series", "filters", [], pattern=r"\d{4}", hint=series_hint)
     check.strings(filters, "excluded_job_series", "filters", [], pattern=r"\d{4}", hint=series_hint)
+    # Off by default. Whole names as USAJOBS shows them; a trailing "*" matches any ending.
+    check.strings(filters, "excluded_agencies", "filters", [], pattern=r".*[^\W_].*",
+                  hint='expected a department or agency name such as "Department of the Navy"')
     check.boolean(filters, "exclude_senior_executive", "filters", True)
     check.strings(filters, "excluded_pay_plans", "filters", [], pattern=r"[A-Za-z]{2}",
                   hint="expected a two-letter pay plan code like \"EM\"")

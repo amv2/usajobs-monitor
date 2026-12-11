@@ -16,7 +16,7 @@ Template: [examples/usajobs-monitor.example.toml](../examples/usajobs-monitor.ex
 2. **Review**: each posting collects zero or more failure reasons.
 3. **Match**: no reasons.
 4. **Watch list**: the *only* reason is pay, and the posting's grade range includes a `watch_list` grade at a `watch_list` pay plan.
-5. **Near miss**: failed only on pay, eligibility route, or appointment type, and clears the near-miss pay and grade floors. Any **hard-no** reason (mismatch, executive, excluded series, another agency's internal posting, no role signal, a posting-detail filter) keeps it off this list.
+5. **Near miss**: failed only on pay, eligibility route, or appointment type, and clears the near-miss pay and grade floors. Any **hard-no** reason (mismatch, executive, excluded series, excluded agency, another agency's internal posting, no role signal, a posting-detail filter) keeps it off this list.
 6. **Hidden**: anything marked `not_interested`, `rejected`, `withdrawn` or `cancelled` in the decisions file, whatever its list. With `filters.hide_reposts_of_not_interested`, also a twin or re-post of a posting you marked `not_interested` (see "Twins and re-posts" under `[filters]`).
 
 ## Credentials (environment or keychain)
@@ -61,7 +61,7 @@ Relative paths resolve against the config file's folder, not the current directo
 | `search_only_keywords` | `[]` | Searched only. Not relevance signals, because phrases like "human capital" appear in application boilerplate. |
 | `role_title_terms` | `[]` | Words in the title that mark a relevant role. Strongest signal. |
 | `target_job_series` | `[]` | Occupational series (4 digits, as strings) that mark a relevant role. |
-| `target_agencies` | `[]` | Agencies to rank higher. Not a filter, and not a role signal on its own. |
+| `target_agencies` | `[]` | Agencies to rank higher. Not a filter, and not a role signal on its own. To drop an agency's postings, use [`filters.excluded_agencies`](#filters). |
 | `search_by_series` | `false` | Also search by the `target_job_series` codes, with no keyword. See [Searching by job series and agency](#searching-by-job-series-and-agency). |
 | `search_by_agency` | `false` | Also search by the `target_agency_codes`, with no keyword. Same section. |
 | `target_agency_codes` | `[]` | USAJOBS organization codes for `search_by_agency`, not names. They only widen the search; ranking still comes from `target_agencies`. |
@@ -146,10 +146,20 @@ Every key in this table except `watch_list` under `at_grade` can come from `[tar
 | `mismatch_terms` | `[]` | Whole words in the **title** that mark the wrong occupation (`nurse` also catches `nurses`). Announcement text is ignored, so boilerplate like "from doctors to nurses" does not exclude a budget job. |
 | `mismatch_job_series` | `[]` | Any of these series on the posting excludes it. |
 | `excluded_job_series` | `[]` | Excluded only when **every** series on the posting is in this list, so a posting that also hires under one of your series survives. |
+| `excluded_agencies` | `[]` | Departments or agencies you never want to see. A posting is excluded when its department (`DepartmentName`) or its hiring agency (`OrganizationName`) matches an entry, with the reason "excluded agency: Department of the Navy" naming the posting's own name. The **whole name** must match, ignoring case, spacing and punctuation, so `"Navy"` doesn't match "Department of the Navy": type names as USAJOBS shows them. A trailing `*` matches any ending, as in `mismatch_terms`: `"Defense *"` matches Defense Logistics Agency and Defense Finance and Accounting Service. Postings you applied to stay under "Your applications". Example below. |
 | `exclude_senior_executive` | `true` | Drop SES and its equivalents (ES, SL, ST, IE, EP, EX, SN, FT, FB, FX, FJ, EV, SW, RX), plus executive titles on postings that are not on a graded pay scale (see `senior_executive_terms`). |
 | `excluded_pay_plans` | `[]` | Extra pay plans to treat as executive, for agency-specific plans such as FDIC `EM`/`EO` or FHFA `LL`. |
 | `senior_executive_terms` | built-in | Title phrases that mark an executive role ("deputy director"…) that the pay plan does not reveal. They apply only when the posting is **not on a graded pay scale**: it lists no pay plan, lists an executive one (built-in or `excluded_pay_plans`), or posts no whole-number grade of 1 or more (SES posts "00"; lettered bands such as FV-K count as ungraded). A graded posting, such as a GS-15 or GG-15 "Deputy Director, Office of Budget" or an SK-16 or CG-15 director, is screened like any other job. Setting it replaces the built-in list; your terms follow the same rule. Only the title is checked. |
 | `temporary_terms` | built-in | Title phrases that mark a temporary, term, NTE or detail role. Permanence is decided first from the posting's appointment-type code; these only catch what the code misses. Setting it replaces the built-in list. |
+
+To leave out the whole Department of Defense:
+
+```toml
+[filters]
+excluded_agencies = ["Department of Defense", "Department of the Army", "Department of the Navy", "Department of the Air Force"]
+```
+
+USAJOBS lists a military department's postings under that department's own name (for example "Department of the Navy"), not under "Department of Defense", which is why all four are named. "Department of Defense" covers the DoD agencies, such as the Defense Logistics Agency (DLA), DFAS and DISA. `OrganizationName` is the hiring agency, for example a command, so you can also list an organization's name to drop just that one, or a `*` ending such as `"Defense *"` for every organization whose name starts that way.
 
 Temporary appointments and eligibility gaps are failures but **not** hard no, so they can still show as near misses.
 

@@ -36,6 +36,7 @@ Open `usajobs_digest.html` in `me/reports` inside your [profiles folder](https:/
   - senior executive roles, from the pay plan (SES and equivalents, plus any pay plans you list), or from an executive title such as "deputy director" when the posting has no numbered grade (a GS-15 deputy director is still screened)
   - wrong occupations, from whole words in the title together with the job series
   - excluded job series, but only when *every* series on the posting is excluded
+  - departments and agencies you never want to see, by their full name (off by default)
   - telework, remote work, security clearance, travel and supervisory duties, if you ask (off by default; every report shows these details either way)
 - **Screens eligibility.** It checks whether you can actually apply: open to the public, internal to your current agency, competitive status, excepted service, interchange agreements (including postings that explicitly deny them), special hiring authorities, and any extra hiring paths you list.
 - **Sorts results into tiers:**

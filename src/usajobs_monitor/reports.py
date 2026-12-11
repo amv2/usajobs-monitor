@@ -163,6 +163,11 @@ def active_filters_text(config: dict[str, Any], decisions_name: str) -> list[str
         lines.append(f"Occupational series: postings listed only under {_series_list(excluded)} are dropped; "
                      "a posting that also lists another series is kept.")
 
+    agencies = [" ".join(name.split()) for name in filters.get("excluded_agencies") or [] if name.strip()]
+    if agencies:
+        lines.append(f"Agencies excluded: {', '.join(agencies)}. A posting is dropped when its department or hiring "
+                     "agency has one of these names, ignoring case and punctuation.")
+
     signals = []
     if search.get("role_title_terms"):
         signals.append("a title term")
@@ -187,7 +192,8 @@ def active_filters_text(config: dict[str, Any], decisions_name: str) -> list[str
         line += f" whose upper pay exceeds {_money(near_floor)}"
     if filters.get("near_miss_min_gs_grade"):
         line += f" (GS-scale postings must reach grade {filters['near_miss_min_gs_grade']})"
-    line += (". Hard-no failures (mismatches, executive roles, excluded series, other agencies' internal postings, "
+    line += (". Hard-no failures (mismatches, executive roles, excluded series"
+             + (", excluded agencies" if agencies else "") + ", other agencies' internal postings, "
              "no role signal" + (", the posting-detail rules above" if details else "") + ") are never listed.")
     lines.append(line)
 

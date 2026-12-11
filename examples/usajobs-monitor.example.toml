@@ -76,6 +76,9 @@ mismatch_job_series  = ["0602", "0610", "0660", "1811", "2152"]
 excluded_job_series  = ["0510", "0511"]   # dropped only if EVERY listed series is excluded
 exclude_senior_executive = true           # SES, SL, ST and equivalents (built-in list)
 excluded_pay_plans   = []                 # extra pay plans to treat as executive, e.g. ["EM", "EO", "LL"]
+# excluded_agencies  = ["Department of Defense", "Department of the Army", "Department of the Navy",
+#                       "Department of the Air Force"]   # whole department or agency names, any case;
+#                                                        # a trailing * matches any ending, e.g. "Defense *"
 
 # Optional overrides. Leave out to use the built-in lists.
 # temporary_terms        = ["temporary promotion", "not to exceed", "term appointment", "detail assignment"]
