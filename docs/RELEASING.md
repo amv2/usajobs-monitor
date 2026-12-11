@@ -11,6 +11,7 @@ For the maintainer. `.github/workflows/release.yml` builds the package, runs the
 ## Each release
 
 1. Bump `__version__` in `src/usajobs_monitor/__init__.py` (the only place the version lives) and add the release to the README's release history, in a pull request.
+   If the release changes how the HTML report looks, refresh the README's sample in the same pull request: run `python scripts/make_sample_report.py`, then the screenshot command in that script's docstring, and check that `docs/sample/digest.png` ends just above "Active filters". The sample uses only made-up postings; never use a real report.
 2. Optional trial run: *Actions → release → Run workflow* on that branch uploads to TestPyPI after you approve it. Then check it in a clean environment:
 
    ```bash
