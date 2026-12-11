@@ -615,7 +615,7 @@ def cmd_init(args: argparse.Namespace) -> int:
 
 def cmd_fit(args: argparse.Namespace) -> int:
     """Fit notes for one posting, printed as Markdown."""
-    from .fit import SYSTEM_PROMPT, FitError, build_prompt, fit_note, make_provider, render_note
+    from .fit import FitError, build_prompt, fit_note, make_provider, render_note, system_prompt
     from .resume_choice import load_resume_set
     from .resume_text import ResumeError
     from .tools import review_posting
@@ -638,14 +638,15 @@ def cmd_fit(args: argparse.Namespace) -> int:
         sent = (f"the {pick.name} version ({pick.reason})" if pick.name
                 else ", ".join(path.name for path in resumes.paths))
         print(f"Nothing was sent. This is what ai.provider = \"{ai['provider']}\" would receive for {sent}:\n")
-        print(f"--- system ---\n{SYSTEM_PROMPT}\n\n--- user ---\n{build_prompt(result, pick.text, label)}")
+        print(f"--- system ---\n{system_prompt(ai['resume_is_master'])}\n\n"
+              f"--- user ---\n{build_prompt(result, pick.text, label)}")
         return 0
     if ai["send_resume"] is not True:
         print("fit: your resume is only sent to the AI provider when the config sets ai.send_resume = true. "
               "Run with --preview to see exactly what would be sent.", file=sys.stderr)
         return 2
     try:
-        note = fit_note(result, pick.text, make_provider(ai), label, pick.names)
+        note = fit_note(result, pick.text, make_provider(ai), label, pick.names, master=ai["resume_is_master"])
     except FitError as exc:
         print(f"fit: {exc}", file=sys.stderr)
         return 1

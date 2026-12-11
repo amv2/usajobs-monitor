@@ -664,8 +664,8 @@ def _check_ai(check: _Checker, config: dict[str, Any]) -> None:
                     + str(ai.get("api_key_env") or DEFAULT_AI_KEY_ENV))
         del ai["api_key"]
     check.unknown(ai, path, {"provider", "model", "effort", "api_key_env", "command", "resume", "resume_choice",
-                             "resume_rules", "send_resume", "fit_notes", "rank", "lists", "max_jobs",
-                             "timeout_seconds", "base_url", "response_format"})
+                             "resume_rules", "resume_is_master", "send_resume", "fit_notes", "rank", "lists",
+                             "max_jobs", "timeout_seconds", "base_url", "response_format"})
     check.string(ai, "provider", path, "anthropic")
     provider = ai.get("provider")
     if isinstance(provider, str) and provider not in AI_PROVIDERS:
@@ -717,6 +717,7 @@ def _check_ai(check: _Checker, config: dict[str, Any]) -> None:
         check.strings(rules, name, "ai.resume_rules", [])
     if rules and ai.get("resume_choice") != "match":
         check.warnings.append('ai.resume_rules: used only with ai.resume_choice = "match"; ignored until then')
+    check.boolean(ai, "resume_is_master", path, False)
     check.boolean(ai, "send_resume", path, False)
     check.boolean(ai, "fit_notes", path, False)
     check.boolean(ai, "rank", path, False)
