@@ -2,13 +2,13 @@
 
 A scheduled job search for [USAJOBS](https://www.usajobs.gov) that does the filtering a keyword search can't. You describe the jobs you want and the hiring paths you qualify for in one config file, and each run gives you a short list of postings worth reading, a watch list, and the near misses, with a reason for every job it set aside.
 
-> **Status:** early, but complete for everyday use. Search, filtering, tracking, reports, delivery (email, Discord, Slack, ntfy), GitHub Actions and Docker are in. An optional AI add-on rates your resume against each job and lists stronger fits first. See [Release history](#release-history).
+> **Status:** early, but complete for everyday use. Search, filtering, tracking, reports, delivery (email, Discord, Slack, ntfy, webhooks), GitHub Actions and Docker are in. An optional AI add-on rates your resume against each job and lists stronger fits first. See [Release history](#release-history).
 
 ## What a report looks like
 
-![The HTML digest from a sample follow-up run: three matches with NEW, CLOSING SOON and VERIFY ELIGIBILITY badges, a GS/GG-15 watch list and a near miss](https://raw.githubusercontent.com/amv2/usajobs-monitor/main/docs/sample/digest.png)
+![The HTML digest from a sample follow-up run: three matches with NEW, CLOSING SOON and VERIFY ELIGIBILITY badges and AI fit levels, a GS/GG-15 watch list, a near miss with the check it failed, and an application in progress](https://raw.githubusercontent.com/amv2/usajobs-monitor/main/docs/sample/digest.png)
 
-This is the HTML digest from [a sample run](https://github.com/amv2/usajobs-monitor/blob/main/docs/sample/usajobs_digest.html) with made-up postings and agencies. [`scripts/make_sample_report.py`](https://github.com/amv2/usajobs-monitor/blob/main/scripts/make_sample_report.py) regenerates it offline.
+This is the HTML digest from [a sample run](https://github.com/amv2/usajobs-monitor/blob/main/docs/sample/usajobs_digest.html) with made-up postings, agencies and application. The AI fit lines appear only if you turn on the optional [fit notes](#resume-fit-notes); in the sample they're canned, not written by a model. [`scripts/make_sample_report.py`](https://github.com/amv2/usajobs-monitor/blob/main/scripts/make_sample_report.py) regenerates it offline.
 
 ## Quickstart
 
@@ -128,13 +128,13 @@ Open a new terminal afterwards so the variables are picked up.
 Instead of environment variables, you can store credentials in your operating system's encrypted vault: Keychain on macOS, Credential Manager on Windows, or Secret Service (GNOME Keyring, KWallet) on Linux. Install the optional extra, then save each value. You're prompted for it and nothing is shown as you type:
 
 ```bash
-pip install -e ".[keyring]"     # or: pipx install --force "usajobs-monitor[keyring]"
+pipx install --force "usajobs-monitor[keyring]"    # from source: pip install -e ".[keyring]"
 usajobs-monitor credentials set USAJOBS_EMAIL
 usajobs-monitor credentials set USAJOBS_API_KEY
 usajobs-monitor credentials status          # where each one comes from; never prints values
 ```
 
-The same command stores delivery secrets from [step 6](#6-get-results-delivered), for example `usajobs-monitor credentials set USAJOBS_SMTP_PASSWORD`, and `credentials status --config your-profile.toml` lists the ones your profile needs. `credentials delete NAME` removes one.
+The same command stores delivery secrets from [step 6](#6-get-results-delivered), for example `usajobs-monitor credentials set USAJOBS_SMTP_PASSWORD`, and `credentials status --profile me` lists the ones your profile needs. `credentials delete NAME` removes one.
 
 How it fits together:
 
@@ -185,11 +185,13 @@ Profile details live in [docs/PROFILES.md](https://github.com/amv2/usajobs-monit
 
 ```bash
 # Quick search: write reports straight to paths.reports_dir (or --output-dir), without run isolation
-usajobs-monitor search --config ~/usajobs/usajobs-monitor.toml
+usajobs-monitor search --profile me
 
 # Full run: build reports in an isolated run folder, validate them, publish, then deliver (step 6)
-usajobs-monitor run --config ~/usajobs/usajobs-monitor.toml
+usajobs-monitor run --profile me
 ```
+
+These examples use the profile `me` that `init` wrote in the Quickstart. For a profile file kept somewhere else, such as the one from step 4, use `--config ~/usajobs/usajobs-monitor.toml` in place of `--profile me`.
 
 Reports land in `paths.reports_dir`, next to your config file unless you give an absolute path. The run also keeps `usajobs_job_history.json` there; that's how it knows what's new next time. Each `run` keeps a complete copy of itself in `runs/<run id>/` as well; set [`report.keep_runs`](https://github.com/amv2/usajobs-monitor/blob/main/docs/CONFIG_REFERENCE.md#report-and-scoring) to delete old ones.
 
@@ -276,8 +278,8 @@ Each channel can read a different variable name instead, for example `password_e
 Check your setup, then look at the messages before sending anything:
 
 ```bash
-usajobs-monitor check-config --config ~/usajobs/usajobs-monitor.toml    # says "ready" or what's missing, per channel
-usajobs-monitor run --preview-delivery --config ~/usajobs/usajobs-monitor.toml
+usajobs-monitor check-config --profile me    # says "ready" or what's missing, per channel
+usajobs-monitor run --preview-delivery --profile me
 ```
 
 `--preview-delivery` runs the search and writes every message format (`email.eml`, `email.txt`, `discord.json`, `slack.json`, `ntfy.json`, `webhook.json`) into the run's `delivery-preview` folder without reading any secret or sending anything. After that, a plain `usajobs-monitor run` searches and sends.
@@ -293,9 +295,7 @@ How delivery behaves:
 
 ## 7. Run it on a schedule
 
-New postings usually go up on weekdays, and many close within a week or two, so a run every Monday, Wednesday and Friday morning is a good start. Every option below runs the same command. Use the full path to the virtual environment's `usajobs-monitor` so the scheduler doesn't depend on your shell setup.
-
-Find that path with `which usajobs-monitor` (macOS/Linux) or `where usajobs-monitor` (Windows) while the virtual environment is active.
+New postings usually go up on weekdays, and many close within a week or two, so a run every Monday, Wednesday and Friday morning is a good start. Every option below runs the same command. Use the full path to `usajobs-monitor` so the scheduler doesn't depend on your shell setup. pipx and uv put it in `~/.local/bin` (`C:\Users\you\.local\bin` on Windows), and a virtual environment has it in `.venv/bin`. `which usajobs-monitor` (macOS/Linux) or `where usajobs-monitor` (Windows) prints it, with the virtual environment active if you use one.
 
 ### Linux and macOS: cron
 
@@ -303,7 +303,7 @@ Run `crontab -e` and add:
 
 ```cron
 # 7:00 AM Monday, Wednesday, Friday
-0 7 * * 1,3,5  . $HOME/.usajobs_env && /home/you/usajobs-monitor/.venv/bin/usajobs-monitor run --config /home/you/usajobs/usajobs-monitor.toml >> /home/you/usajobs/cron.log 2>&1
+0 7 * * 1,3,5  . $HOME/.usajobs_env && /home/you/.local/bin/usajobs-monitor run --profile me >> /home/you/usajobs-cron.log 2>&1
 ```
 
 cron doesn't read your shell profile, so put the `export` lines from steps 3 and 6 in `~/.usajobs_env` and protect that file with `chmod 600 ~/.usajobs_env`. If you stored everything in the macOS keychain instead, drop the `. $HOME/.usajobs_env &&` part. The keychain is readable while you're logged in. On Linux, cron jobs usually can't reach Secret Service, so keep using the env file there.
@@ -321,7 +321,7 @@ cron works on macOS, but launchd also catches up on a run missed while the lapto
   <key>ProgramArguments</key>
   <array>
     <string>/bin/sh</string><string>-c</string>
-    <string>. "$HOME/.usajobs_env" &amp;&amp; /Users/you/usajobs-monitor/.venv/bin/usajobs-monitor run --config /Users/you/usajobs/usajobs-monitor.toml</string>
+    <string>. "$HOME/.usajobs_env" &amp;&amp; /Users/you/.local/bin/usajobs-monitor run --profile me</string>
   </array>
   <key>StartCalendarInterval</key>
   <array>
@@ -329,8 +329,8 @@ cron works on macOS, but launchd also catches up on a run missed while the lapto
     <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>7</integer><key>Minute</key><integer>0</integer></dict>
     <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>7</integer><key>Minute</key><integer>0</integer></dict>
   </array>
-  <key>StandardOutPath</key><string>/Users/you/usajobs/launchd.log</string>
-  <key>StandardErrorPath</key><string>/Users/you/usajobs/launchd.log</string>
+  <key>StandardOutPath</key><string>/Users/you/usajobs-launchd.log</string>
+  <key>StandardErrorPath</key><string>/Users/you/usajobs-launchd.log</string>
 </dict>
 </plist>
 ```
@@ -340,8 +340,8 @@ Load it with `launchctl load ~/Library/LaunchAgents/com.usajobs-monitor.plist`. 
 ### Windows: Task Scheduler
 
 ```powershell
-$action  = New-ScheduledTaskAction -Execute "C:\Users\you\usajobs-monitor\.venv\Scripts\usajobs-monitor.exe" `
-           -Argument "run --config C:\Users\you\usajobs\usajobs-monitor.toml"
+$action  = New-ScheduledTaskAction -Execute "C:\Users\you\.local\bin\usajobs-monitor.exe" `
+           -Argument "run --profile me"
 $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Wednesday,Friday -At 7am
 Register-ScheduledTask -TaskName "usajobs-monitor" -Action $action -Trigger $trigger
 ```
@@ -466,11 +466,11 @@ The rest of this section covers the details for all of them.
 For each match (and watch-list job, by default), a model reads the posting's qualifications, duties and specialized experience statement next to your resume and writes a short note: each required qualification marked met, unclear or not shown on resume with the resume evidence, a fit level (strong, possible, stretch or unlikely) that never runs ahead of that checklist (one requirement not shown caps it at stretch, two or more at unlikely, an unclear one at possible), gaps, wording to change so an HR specialist gives you credit, and anything to confirm before applying. Notes land in `usajobs_fit_notes.md`, and the fit level also shows on each job in the reports and alerts, with an "AI gaps" line naming what the resume doesn't show. When the checklist lowered the AI's own level, the reports say so, for example "Stretch (AI said Possible)". "Not shown on resume" often means a wording gap rather than missing experience, so check those against what you've actually done.
 
 ```bash
-pip install -e ".[ai]"     # or: pipx install --force "usajobs-monitor[ai]"; PDF resume reading, plus the Claude API client
-pip install -e ".[pdf]"    # or: pipx install --force "usajobs-monitor[pdf]"; PDF resume reading only, for any provider but anthropic
+pipx install --force "usajobs-monitor[ai]"    # PDF resume reading, plus the Claude API client
+pipx install --force "usajobs-monitor[pdf]"   # PDF resume reading only, for any provider but anthropic
 ```
 
-Only two things need an extra package: a PDF resume (`pdf`) and the `anthropic` provider (`anthropic`); `ai` installs both. The CLI, Ollama, `openai` and `command` providers need none, and neither do `.docx`, `.md` and `.txt` resumes (Word files are read with python-docx, which the core install includes).
+Only two things need an extra package: a PDF resume (`pdf`) and the `anthropic` provider (`anthropic`); `ai` installs both. `--force` replaces the extras you installed before, so list all you use, for example `"usajobs-monitor[keyring,ai]"`; from a source checkout, use `pip install -e ".[ai]"`. The CLI, Ollama, `openai` and `command` providers need none, and neither do `.docx`, `.md` and `.txt` resumes (Word files are read with python-docx, which the core install includes).
 
 Then add to your profile, with the `provider` for the way you picked in [docs/AI.md](https://github.com/amv2/usajobs-monitor/blob/main/docs/AI.md):
 
@@ -526,7 +526,7 @@ usajobs-monitor fit 812345600             # sends it and prints the note
 | `explain_match` | For one control number: its list, every failed check with its code, the relevance score by signal, and your decision if you recorded one. |
 
 ```bash
-pip install -e ".[mcp]"     # or: pipx install --force "usajobs-monitor[mcp]"
+pipx install --force "usajobs-monitor[mcp]"    # with other extras: "usajobs-monitor[keyring,ai,mcp]"
 ```
 
 The extra installs the [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) 2.x; mcp 1.x isn't supported since 0.5. Then add it to your MCP client. For Claude Desktop, in `claude_desktop_config.json`:
@@ -535,14 +535,14 @@ The extra installs the [MCP Python SDK](https://github.com/modelcontextprotocol/
 {
   "mcpServers": {
     "usajobs": {
-      "command": "/path/to/usajobs-monitor/.venv/bin/usajobs-monitor",
-      "args": ["mcp", "--profile", "default"]
+      "command": "/Users/you/.local/bin/usajobs-monitor",
+      "args": ["mcp", "--profile", "me"]
     }
   }
 }
 ```
 
-For Claude Code: `claude mcp add usajobs -- /path/to/.venv/bin/usajobs-monitor mcp --profile default`.
+Use the full path that `which usajobs-monitor` prints. For Claude Code: `claude mcp add usajobs -- /Users/you/.local/bin/usajobs-monitor mcp --profile me`.
 
 The server reads credentials the same way runs do (environment, then keychain), reloads your profile on every call, and accepts a `profile` argument to use another saved profile. It never changes decisions or history, and it never reads or returns your resume. Screening results are aids, not eligibility determinations.
 
@@ -588,7 +588,7 @@ __pycache__/
 
 Good habits:
 
-- **Keep your profile outside the repo**, for example in `~/usajobs/`, and pass it with `--config`. Then nothing personal can be committed by accident, whatever the `.gitignore` says.
+- **Keep your profile outside the repo.** The profiles folder that `init` writes to already is; a file in a folder such as `~/usajobs/`, passed with `--config`, works too. Then nothing personal can be committed by accident, whatever the `.gitignore` says.
 - **Keep credentials in environment variables or your keychain**, never in the profile. The tool reads `USAJOBS_EMAIL` and `USAJOBS_API_KEY`, delivery secrets (SMTP password, webhook URLs, ntfy topic) and the AI provider's API key only from the environment or the keychain (with the `keyring` extra). The config file can't hold any of them: a value there is an error that names the variable to set instead.
 - **Check before your first push:** `git status --ignored` lists what's being ignored, and `git ls-files` lists what's tracked. Your config and data files should appear only in the first.
 - **Add a secret scanner** if you contribute often. [gitleaks](https://github.com/gitleaks/gitleaks) works as a pre-commit hook, and GitHub's secret scanning and push protection can be turned on under the repository's **Settings → Code security**.
