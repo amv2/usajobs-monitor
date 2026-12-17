@@ -299,6 +299,19 @@ class FitNoteTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"USAJOBS_ALLOW_AI_PROVIDER": "claude-cli"}):
             self.assertNotIn("not allowed", _ai_status(settings))
 
+    def test_status_line_shows_where_the_claude_token_comes_from(self):
+        from usajobs_monitor.cli import _ai_status
+        settings = self.settings(provider="claude-cli")
+        with mock.patch.dict(os.environ, {"USAJOBS_KEYRING": "0"}):
+            os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+            self.assertIn("CLAUDE_CODE_OAUTH_TOKEN: not set, so it uses claude's own sign-in", _ai_status(settings))
+            os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = "token-that-must-not-leak"
+            line = _ai_status(settings)
+        self.assertIn("CLAUDE_CODE_OAUTH_TOKEN: found (environment)", line)
+        self.assertNotIn("token-that-must-not-leak", line)
+        with mock.patch.dict(os.environ, {"USAJOBS_KEYRING": "0"}):
+            self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", _ai_status(self.settings(provider="codex-cli")))
+
     def test_prompt_marks_posting_and_resume_as_data(self):
         settings = self.settings()
         result = review_job(job(), settings.config)
@@ -888,6 +901,47 @@ class ProviderTests(unittest.TestCase):
         provider = fit.make_provider({**self.AI, "provider": "codex-cli", "model": ""},
                                      env={"USAJOBS_ALLOW_AI_PROVIDER": "codex-cli"})
         self.assertEqual(provider.signed_out, ())
+
+    def test_claude_cli_passes_a_keychain_token_to_claude(self):
+        token = "sk-ant-oat01-token-that-must-not-leak"
+        allow = {"USAJOBS_ALLOW_AI_PROVIDER": "claude-cli"}
+        claude = {**self.AI, "provider": "claude-cli", "model": ""}
+        with mock.patch.dict(os.environ, {"PATH": "/usr/bin"}, clear=True):
+            # Found only in the keychain: claude gets it in a copy of this environment.
+            provider = fit.make_provider(claude, env={**allow, "CLAUDE_CODE_OAUTH_TOKEN": token})
+            self.assertEqual(provider.env, {"PATH": "/usr/bin", "CLAUDE_CODE_OAUTH_TOKEN": token})
+            self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", os.environ)
+            self.assertIn("run 'claude setup-token'", provider.fix)
+            self.assertIn("usajobs-monitor credentials set CLAUDE_CODE_OAUTH_TOKEN", provider.fix)
+            self.assertNotIn(token, provider.fix + provider.label)
+            # No token: claude's own sign-in, as before.
+            provider = fit.make_provider(claude, env=allow)
+            self.assertIsNone(provider.env)
+            self.assertEqual(provider.fix, "")
+            codex = {"USAJOBS_ALLOW_AI_PROVIDER": "codex-cli", "CLAUDE_CODE_OAUTH_TOKEN": token}
+            provider = fit.make_provider({**claude, "provider": "codex-cli"}, env=codex)
+            self.assertIsNone(provider.env)
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": token}):
+            # Already in the environment: claude inherits it.
+            provider = fit.make_provider(claude, env={**allow, "CLAUDE_CODE_OAUTH_TOKEN": token})
+            self.assertIsNone(provider.env)
+            self.assertIn("claude setup-token", provider.fix)
+
+    def test_command_provider_runs_with_its_environment(self):
+        token = "token-that-must-not-leak"
+        env = {**os.environ, "CLAUDE_CODE_OAUTH_TOKEN": token}
+        script = "import os, sys; sys.stdin.read(); print(os.environ.get('CLAUDE_CODE_OAUTH_TOKEN') == %r)" % token
+        provider = fit.CommandProvider([sys.executable, "-c", script], 30, "claude-cli", env=env)
+        self.assertEqual(provider.complete("s", "p").strip(), "True")
+        # Signed out with a token: the fix names the token command, never the token.
+        script = "import sys; print('Failed to authenticate. API Error: 401'); sys.exit(1)"
+        provider = fit.CommandProvider([sys.executable, "-c", script], 30, "claude-cli", "",
+                                       ("failed to authenticate",), "claude auth login", env, "make a new token")
+        with self.assertRaises(FitError) as caught:
+            provider.complete("s", "p")
+        self.assertTrue(caught.exception.fatal)
+        self.assertEqual(str(caught.exception),
+                         "ai.provider claude-cli is not signed in (or its sign-in expired); make a new token")
 
     def test_custom_provider_factory(self):
         module = type(sys)("fake_llm")

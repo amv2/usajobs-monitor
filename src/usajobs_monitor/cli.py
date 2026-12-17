@@ -97,6 +97,13 @@ def _ai_status(settings) -> str:
     if ai["provider"] in ("anthropic", "openai"):
         from . import keychain
         line += f"; {ai['api_key_env']}: " + ("found" if keychain.environment().source(ai["api_key_env"]) else "missing")
+    from .config import AI_PRESETS
+    preset = AI_PRESETS.get(ai["provider"]) or {}
+    if preset.get("token_env"):
+        from . import keychain
+        source = keychain.environment().source(preset["token_env"])
+        line += f"; {preset['token_env']}: " + (f"found ({source})" if source
+                                                 else f"not set, so it uses {preset['program']}'s own sign-in")
     return line
 
 
@@ -693,7 +700,7 @@ CREDENTIAL_NAMES = ("USAJOBS_EMAIL", "USAJOBS_API_KEY")
 
 def _credential_names(config_path: Path) -> list[tuple[str, bool]]:
     """``(variable, required)`` for the API credentials and each enabled channel's secrets."""
-    from .config import DELIVERY_CHANNELS, DELIVERY_SECRET_ENV, OPTIONAL_SECRET_ENV
+    from .config import AI_PRESETS, DELIVERY_CHANNELS, DELIVERY_SECRET_ENV, OPTIONAL_SECRET_ENV
 
     names = [(name, True) for name in CREDENTIAL_NAMES]
     if not config_path.is_file():
@@ -707,6 +714,9 @@ def _credential_names(config_path: Path) -> list[tuple[str, bool]]:
     ai = config["ai"]
     if ai["provider"] in ("anthropic", "openai") and ai["api_key_env"] and (ai["fit_notes"] or ai["send_resume"]):
         names.append((ai["api_key_env"], False))
+    token_env = (AI_PRESETS.get(ai["provider"]) or {}).get("token_env")
+    if token_env and (ai["fit_notes"] or ai["send_resume"]):
+        names.append((token_env, False))
     return names
 
 

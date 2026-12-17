@@ -215,6 +215,16 @@ class CliTests(unittest.TestCase):
         self.assertIn("USAJOBS_WEBHOOK_URL: missing", out)
         self.assertIn("USAJOBS_WEBHOOK_SECRET: not set (optional)", out)
 
+    def test_status_lists_the_claude_token_for_claude_cli(self):
+        config = Path(self.temp.name) / "profile.toml"
+        config.write_text('[search]\nlocations = ["Arlington, Virginia"]\ntarget_role_keywords = ["budget"]\n'
+                          '[ai]\nprovider = "claude-cli"\nfit_notes = true\nsend_resume = true\n')
+        self.store.values["CLAUDE_CODE_OAUTH_TOKEN"] = "token-secret"
+        code, out, err = self.run_cli("credentials", "status", "--config", str(config))
+        self.assertEqual(code, 0)
+        self.assertIn("CLAUDE_CODE_OAUTH_TOKEN: stored in the keychain", out)
+        self.assertNotIn("token-secret", out + err)
+
     def test_no_keychain_is_reported(self):
         with patch.object(keychain, "default_store", return_value=None):
             code, out, err = self.run_cli("credentials", "set", "USAJOBS_API_KEY", "--stdin", stdin="x\n")

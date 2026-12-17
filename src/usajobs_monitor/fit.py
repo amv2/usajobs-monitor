@@ -16,7 +16,9 @@ Providers are swappable (``ai.provider``):
   ``ai.api_key_env`` in the environment or the OS keychain.
 * ``"claude-cli"``, ``"codex-cli"``, ``"gemini-cli"``, ``"ollama"``: an AI
   command-line tool you already have, run with ready-made flags (see
-  ``AI_PRESETS`` in config.py). They use that tool's own sign-in.
+  ``AI_PRESETS`` in config.py). They use that tool's own sign-in, or for
+  ``claude-cli`` a one-year ``CLAUDE_CODE_OAUTH_TOKEN`` from ``claude setup-token``
+  in the environment or the OS keychain, which suits schedules.
 * ``"command"``: any local program (``ai.command``), for example a local model
   runner. The prompt goes to its standard input and it prints the answer.
 * ``"package.module:factory"`` (deprecated, removed in 0.6; use ``"command"``
@@ -362,7 +364,8 @@ class CommandProvider:
     """A local program: the prompt on standard input, the answer on standard output."""
 
     def __init__(self, command: list[str], timeout: float, label: str = "", missing: str = "",
-                 signed_out: Sequence[str] = (), login: str = "") -> None:
+                 signed_out: Sequence[str] = (), login: str = "", env: Mapping[str, str] | None = None,
+                 fix: str = "") -> None:
         self.command = list(command)
         self.timeout = timeout
         self.label = label or f"command {Path(self.command[0]).name}"
@@ -370,12 +373,16 @@ class CommandProvider:
         self.name = "ai.command" if not label else f"ai.provider {label.split()[0]}"
         self.signed_out = tuple(text.lower() for text in signed_out)
         self.login = login
+        # The program's whole environment when it needs more than this process has
+        # (a sign-in token from the keychain); None runs it with this one.
+        self.env = None if env is None else dict(env)
+        self.fix = fix  # what to do when it's signed out, in place of running ``login``
 
     def complete(self, system: str, prompt: str) -> str:
         text = f"{system}\n\n{schema_instructions()}\n\n{prompt}"
         try:
             done = subprocess.run(self.command, input=text, capture_output=True, text=True, timeout=self.timeout,
-                                  check=False)
+                                  check=False, env=self.env)
         except FileNotFoundError:
             raise FitError(self.missing, fatal=True) from None
         except subprocess.TimeoutExpired:
@@ -384,10 +391,29 @@ class CommandProvider:
             # Only a fixed message: the output itself is never passed on.
             said = f"{done.stdout}\n{done.stderr}".lower()
             if any(text in said for text in self.signed_out):
-                fix = f"run '{self.login}' in a terminal on this computer" if self.login else "sign in to it again"
+                fix = self.fix or (f"run '{self.login}' in a terminal on this computer" if self.login
+                                   else "sign in to it again")
                 raise FitError(f"{self.name} is not signed in (or its sign-in expired); {fix}", fatal=True)
             raise FitError(f"{self.name} exited with status {done.returncode}")
         return done.stdout
+
+
+def preset_token(preset: Mapping[str, Any], env: Mapping[str, str]) -> tuple[dict[str, str] | None, str]:
+    """``(environment, fix)`` for a preset tool with a long-lived sign-in token.
+
+    A token found only in the keychain is added to a copy of this process's
+    environment for the tool (one in the environment already reaches it), and
+    the signed-out message then says how to make a new token. The token itself
+    is never part of any message.
+    """
+    token_env = str(preset.get("token_env") or "")
+    if not token_env or not str(env.get(token_env) or "").strip():
+        return None, ""
+    fix = (f"{token_env} was refused or has expired: run '{preset['token_login']}' in a terminal on this "
+           f"computer and save the new token with 'usajobs-monitor credentials set {token_env}'")
+    if str(os.environ.get(token_env) or "").strip():
+        return None, fix
+    return {**os.environ, token_env: str(env[token_env]).strip()}, fix
 
 
 def make_provider(ai: Mapping[str, Any], env: Mapping[str, str] | None = None) -> Provider:
@@ -416,11 +442,13 @@ def make_provider(ai: Mapping[str, Any], env: Mapping[str, str] | None = None) -
     if name == "command":
         return CommandProvider(ai["command"], timeout)
     if name in AI_PRESETS:
-        program = AI_PRESETS[name]["program"]
+        preset = AI_PRESETS[name]
+        program = preset["program"]
         missing = (f"ai.provider {name}: the {program} program was not found. Install it, or if it is installed, "
                    "add its folder to PATH where this runs (schedulers often leave out folders like ~/.local/bin)")
+        child_env, fix = preset_token(preset, env)
         return CommandProvider(ai_preset_command(ai), timeout, " ".join(filter(None, [name, ai["model"]])), missing,
-                               AI_PRESETS[name].get("signed_out", ()), AI_PRESETS[name].get("login", ""))
+                               preset.get("signed_out", ()), preset.get("login", ""), child_env, fix)
     module_name, _, attr = name.partition(":")
     try:
         factory = getattr(importlib.import_module(module_name), attr)
