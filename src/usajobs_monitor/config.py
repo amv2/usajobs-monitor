@@ -85,14 +85,18 @@ SUPERVISORY_CHOICES = ("any", "only", "exclude")  # filters.supervisory
 # off, because postings are untrusted text. ``ai.model``, when set, is added with the
 # tool's model flag (``ollama`` needs one: it is the model to run). claude's --safe-mode
 # also leaves out your CLAUDE.md, memory, plugins and MCP servers. ``signed_out`` (text
-# the tool prints when its sign-in is missing or expired) and ``login`` are optional.
+# the tool prints when its sign-in is missing or expired) and ``login`` are optional, and
+# so are ``token_env`` (a variable the tool reads a long-lived sign-in token from: the
+# keychain can supply it, for schedules) and ``token_login`` (the command that makes one).
 AI_PRESETS: dict[str, dict[str, Any]] = {
     "claude-cli": {"program": "claude", "model_flag": "--model",
                    "args": ["-p", "--safe-mode", "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
                             "--no-session-persistence"],
                    # What claude prints when it can't sign in, and the command that fixes it.
                    "signed_out": ("failed to authenticate", "not logged in", "run /login"),
-                   "login": "claude auth login"},
+                   "login": "claude auth login",
+                   # 'claude setup-token' prints a one-year token; claude reads it from this variable.
+                   "token_env": "CLAUDE_CODE_OAUTH_TOKEN", "token_login": "claude setup-token"},
     "codex-cli": {"program": "codex", "model_flag": "--model",
                   "args": ["exec", "--sandbox", "read-only", "--skip-git-repo-check", "-"]},
     "gemini-cli": {"program": "gemini", "model_flag": "--model",
