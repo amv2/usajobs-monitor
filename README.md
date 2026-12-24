@@ -379,6 +379,7 @@ Each release's notes are on the [releases page](https://github.com/amv2/usajobs-
 | [v0.5.1](https://github.com/amv2/usajobs-monitor/releases/tag/v0.5.1) | An optional filter that drops postings from departments or agencies you never want to see (`filters.excluded_agencies`, whole names as USAJOBS shows them, `*` for any ending) |
 | [v0.5.2](https://github.com/amv2/usajobs-monitor/releases/tag/v0.5.2) | An optional setting for a long master resume (`ai.resume_is_master`): fit notes judge the experience it shows without counting its length, or a posting's page limit, against it, and say what a tailored version should lead with |
 | [v0.5.3](https://github.com/amv2/usajobs-monitor/releases/tag/v0.5.3) | The `claude-cli` provider can use a one-year token from `claude setup-token`, saved in the keychain as `CLAUDE_CODE_OAUTH_TOKEN`, so scheduled runs keep writing fit notes after a `claude auth login` sign-in runs out; `check-config` and `credentials status` show whether the token is found |
+| [v0.5.4](https://github.com/amv2/usajobs-monitor/releases/tag/v0.5.4) | An optional rule that keeps your own agency's postings on the watch list from the grade you choose, whatever they pay (`filters.current_agency`); with an OPM interchange agreement set, competitive-service postings that don't mention one are kept and flagged VERIFY ELIGIBILITY instead of dropped; NEW marks the first time a posting reaches one of your lists; the Docker image uses Python 3.15 |
 
 ### Possible next
 
