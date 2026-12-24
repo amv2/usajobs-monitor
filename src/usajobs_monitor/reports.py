@@ -36,7 +36,8 @@ from .config import current_salary, target_label
 from .presets import preset_labels
 from .reasons import code_of
 from .reposts import HIDDEN_REPOSTS_LABEL
-from .review import SENIOR_EXECUTIVE_PAY_PLANS, ReviewResult, applicant_label, target_agency_hit
+from .review import (OWN_AGENCY_FLAG, SENIOR_EXECUTIVE_PAY_PLANS, ReviewResult, applicant_label,
+                     target_agency_hit)
 from .tracking import (FIT_LABELS, STALE_DAYS, RunView, application_text, baseline_text, closes_in_text,
                        incomplete_text, near_miss_reason_text, status_label, watch_list_label)
 
@@ -126,6 +127,17 @@ def active_filters_text(config: dict[str, Any], decisions_name: str) -> list[str
     watch = watch_list_label(config)
     if watch != "Watch list":
         line += f" Postings that fail only this rule are shown on the {watch}."
+    own_agency = filters.get("current_agency") or {}
+    if own_agency.get("min_grade"):
+        name = config["profile"].get("current_agency")
+        line += (f" At your agency{f' ({name})' if name else ''}, GS and GG postings from grade "
+                 f"{own_agency['min_grade']} up are on it whatever they pay")
+        series = own_agency.get("job_series")
+        if series:
+            line += (f", and job series {_series_list(series[:-1])} and {series[-1]} also count as relevant"
+                     if len(series) > 1
+                     else f", and job series {series[0]} also counts as relevant")
+        line += "."
     lines.append(line)
 
     routes = ["open to the public"]
@@ -136,7 +148,8 @@ def active_filters_text(config: dict[str, Any], decisions_name: str) -> list[str
     if eligibility.get("has_competitive_status"):
         routes.append("competitive status")
     if eligibility.get("interchange_agency"):
-        routes.append(f"OPM interchange via {eligibility['interchange_agency']} (explicit instructions or special authorities)")
+        routes.append(f"OPM interchange via {eligibility['interchange_agency']}, to verify "
+                      "when a posting doesn't invite it")
     extra = eligibility.get("additional_hiring_paths") or []
     if extra:
         routes.append("additional hiring paths: " + ", ".join(extra))
@@ -807,7 +820,10 @@ def write_html(path: Path, results: list[ReviewResult], config: dict[str, Any], 
     section("Matches", "", [_html_job(r, view, current_pay=current_pay) for r in view.matches],
             "No jobs met the final filters in this run.")
     if watch_label != "Watch list" or view.watch:
-        section(watch_label[:1].upper() + watch_label[1:], "Relevant postings that failed only the pay rule.",
+        watch_intro = "Relevant postings that failed only the pay rule."
+        if any(OWN_AGENCY_FLAG in view.flags.get(job_id(r.job), []) for r in view.watch):
+            watch_intro += f" {OWN_AGENCY_FLAG} marks the ones kept because they are at your agency."
+        section(watch_label[:1].upper() + watch_label[1:], watch_intro,
                 [_html_job(r, view, current_pay=current_pay) for r in view.watch],
                 "No postings qualified for the watch list.")
     section("Near misses", "Excluded only for salary, eligibility route, or appointment type.",

@@ -105,6 +105,12 @@ excluded_pay_plans   = []                 # extra pay plans to treat as executiv
 pay_plans = ["GS", "GG"]
 grades    = [13]
 
+# Your own agency: keep its GS-scale postings from this grade up on the watch list whatever
+# they pay (needs current_agency_terms above). job_series count as relevant only there.
+# [filters.current_agency]
+# min_grade  = 13
+# job_series = ["0301", "0343"]
+
 [eligibility]
 # Applicant types fill in the keys below; anything you set yourself wins. Any of:
 # "public", "competitive-fed", "excepted-fed", "veteran", "military-spouse",
@@ -112,7 +118,8 @@ grades    = [13]
 # presets = ["competitive-fed", "veteran"]
 service                 = "competitive"   # "competitive" | "excepted" | "none"
 has_competitive_status  = true
-interchange_agency      = ""              # excepted-service agency with an OPM interchange agreement
+interchange_agency      = ""              # excepted-service agency with an OPM interchange agreement;
+                                          # keeps competitive-service postings, flagged to verify
 additional_hiring_paths = []              # e.g. ["vet", "mspouse", "fed-transition"]
 
 [report]

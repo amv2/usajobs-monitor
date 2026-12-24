@@ -56,6 +56,7 @@ How the main settings work together:
 | `target.grade`, `target.locality` | Sets the pay floors below from OPM's pay table for that grade and area (see [Pay floors from a GS grade](#pay-floors-from-a-gs-grade)). |
 | `salary_upper_must_exceed` | A match's posted top salary must be above this. Set it yourself to override the target. |
 | `watch_list` | Pay plans and grades you still want to see when pay is the only failing check, for example GS/GG-15. |
+| `current_agency` | The lowest grade you want to see at your own agency whatever it pays, and extra job series that count as relevant there. |
 | `near_miss_upper_salary_must_exceed`, `near_miss_min_gs_grade` | Pay and grade floors for the near-miss list. |
 | `mismatch_terms`, `mismatch_job_series` | Wrong occupation. Terms match whole words in the title only, so boilerplate like "from doctors to nurses" doesn't exclude a budget job. |
 | `excluded_job_series` | Dropped only when every series on the posting is in this list, so postings that also hire under one of your series still come through. |
@@ -105,7 +106,7 @@ presets = ["veteran", "military-spouse"]
 |---|---|---|
 | `public` | The public | [USAJOBS: open to the public](https://help.usajobs.gov/working-in-government/unique-hiring-paths/public) |
 | `competitive-fed` | The public, and competitive-service employees (merit promotion) | Competitive status, [5 CFR 212.301](https://www.ecfr.gov/current/title-5/section-212.301) |
-| `excepted-fed` | The public and excepted-service employees; with `interchange_agency` set, also competitive-service postings that invite interchange candidates | OPM interchange agreements, [5 CFR 6.7](https://www.ecfr.gov/current/title-5/section-6.7) |
+| `excepted-fed` | The public and excepted-service employees; with `interchange_agency` set, also competitive-service postings, flagged **VERIFY ELIGIBILITY** unless they invite interchange candidates | OPM interchange agreements, [5 CFR 6.7](https://www.ecfr.gov/current/title-5/section-6.7) |
 | `veteran` | The public and veterans (`vet`) | VEOA, 5 U.S.C. 3304(f) ([OPM](https://www.opm.gov/fedshirevets/hiring-officials/strategic-recruitment-and-hiring/military-spouses-family-members/tabs/veterans-employment-opportunities-act/)); VRA and the 30% disabled authority |
 | `military-spouse` | The public and military spouses (`mspouse`) | [5 CFR 315.612](https://www.ecfr.gov/current/title-5/section-315.612) |
 | `student` | The public and students (`student`), the Pathways Internship Program | [5 CFR 362.202 and 362.203](https://www.ecfr.gov/current/title-5/part-362) |

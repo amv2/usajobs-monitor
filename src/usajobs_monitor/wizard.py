@@ -134,8 +134,8 @@ class Wizard:
             terms = self.ask("  Other names or acronyms postings use for it (comma-separated)", "")
             a.current_agency_terms = list(dict.fromkeys(([a.current_agency] if a.current_agency else []) + _split(terms)))
         if "excepted-fed" in a.presets:
-            self.say("  If your agency has an OPM interchange agreement, competitive-service postings that invite")
-            self.say("  interchange candidates can be kept too.")
+            self.say("  If your agency has an OPM interchange agreement, competitive-service postings can be")
+            self.say("  kept too, flagged VERIFY ELIGIBILITY when they don't say they accept interchange candidates.")
             if self.yes("  Does your agency have an interchange agreement with OPM?", False):
                 a.interchange_agency = self.ask("  Agency name to show in reports", a.current_agency)
 

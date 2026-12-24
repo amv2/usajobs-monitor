@@ -357,7 +357,8 @@ def validate_config(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
                                        "mismatch_job_series", "excluded_job_series", "exclude_senior_executive",
                                        "excluded_pay_plans", "senior_executive_terms", "temporary_terms",
                                        "require_telework", "require_remote", "exclude_clearances", "max_travel",
-                                       "supervisory", "hide_reposts_of_not_interested", "excluded_agencies"})
+                                       "supervisory", "hide_reposts_of_not_interested", "excluded_agencies",
+                                       "current_agency"})
     check.number(filters, "salary_upper_must_exceed", "filters", 0)
     check.number(filters, "near_miss_upper_salary_must_exceed", "filters", 0)
     check.number(filters, "near_miss_min_gs_grade", "filters", None, integer=True)
@@ -396,6 +397,7 @@ def validate_config(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
                     check.error(f"filters.watch_list.grades[{index}]", "expected an integer")
         if bool(watch.get("pay_plans")) != bool(watch.get("grades")):
             check.warnings.append("filters.watch_list: needs both pay_plans and grades; the watch list stays empty")
+    _check_current_agency(check, filters, config)
 
     eligibility = check.section(config, "eligibility")
     check.unknown(eligibility, "eligibility", {"presets", "service", "has_competitive_status", "interchange_agency",
@@ -473,6 +475,31 @@ def _check_posting_details(check: _Checker, filters: dict[str, Any], search: dic
     if filters.get("require_remote") is True and search.get("include_remote_jobs") is False:
         check.warnings.append("filters.require_remote: search.include_remote_jobs is off, so only the remote jobs "
                               "your location searches happen to return can match")
+
+
+def _check_current_agency(check: _Checker, filters: dict[str, Any], config: dict[str, Any]) -> None:
+    """The optional own-agency rule: GS-scale postings at your current agency from ``min_grade`` up
+    stay on the watch list whatever they pay. Off by default."""
+    own = filters.get("current_agency")
+    if own is None:
+        filters["current_agency"] = {}
+        return
+    if not isinstance(own, dict):
+        check.error("filters.current_agency", "expected a table/object with min_grade and job_series")
+        filters["current_agency"] = {}
+        return
+    path = "filters.current_agency"
+    check.unknown(own, path, {"min_grade", "job_series"})
+    check.number(own, "min_grade", path, None, integer=True)
+    grade = own.get("min_grade")
+    if isinstance(grade, int) and not isinstance(grade, bool) and (grade == 0 or grade > 15):
+        check.error(f"{path}.min_grade", "expected a GS grade, 1 to 15")
+    check.strings(own, "job_series", path, [], pattern=r"\d{4}", hint='expected a 4-digit series like "0510"')
+    if grade is None:
+        if own["job_series"]:
+            check.warnings.append(f"{path}: needs min_grade; the rule stays off")
+    elif not (config.get("profile") or {}).get("current_agency_terms"):
+        check.warnings.append(f"{path}: profile.current_agency_terms is empty, so no posting counts as your agency's")
 
 
 def _check_extra_searches(check: _Checker, search: dict[str, Any]) -> None:

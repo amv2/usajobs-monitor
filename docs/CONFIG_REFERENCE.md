@@ -15,7 +15,7 @@ Template: [examples/usajobs-monitor.example.toml](../examples/usajobs-monitor.ex
 1. **Fetch**: every `target_role_keywords` + `search_only_keywords` entry is searched in every location (plus remote if enabled), above `salary_query_floor`.
 2. **Review**: each posting collects zero or more failure reasons.
 3. **Match**: no reasons.
-4. **Watch list**: the *only* reason is pay, and the posting's grade range includes a `watch_list` grade at a `watch_list` pay plan.
+4. **Watch list**: the *only* reason is pay, and the posting's grade range includes a `watch_list` grade at a `watch_list` pay plan, or `filters.current_agency` covers it.
 5. **Near miss**: failed only on pay, eligibility route, or appointment type, and clears the near-miss pay and grade floors. Any **hard-no** reason (mismatch, executive, excluded series, excluded agency, another agency's internal posting, no role signal, a posting-detail filter) keeps it off this list.
 6. **Hidden**: anything marked `not_interested`, `rejected`, `withdrawn` or `cancelled` in the decisions file, whatever its list. With `filters.hide_reposts_of_not_interested`, also a twin or re-post of a posting you marked `not_interested` (see "Twins and re-posts" under `[filters]`).
 
@@ -136,8 +136,10 @@ Rates are base × (1 + locality %), rounded to the nearest dollar, capped at Exe
 | `min_gs_grade` | none | For GS-scale postings, the top grade must reach this for a match. A posting below it fails the pay rule ("top grade GS-14 is below GS-15"), so it can still be a near miss or on the watch list. Other pay plans are judged by `salary_upper_must_exceed` alone. |
 | `watch_list.pay_plans` | `[]` | Pay plans for the watch list, for example `["GS", "GG"]`. |
 | `watch_list.grades` | `[]` | Grades for the watch list. A posting qualifies when its grade range includes one. Empty `watch_list` = no watch list. |
+| `current_agency.min_grade` | none | 1 to 15. GS-scale postings at your own agency (`profile.current_agency_terms`) whose top grade reaches this stay on the watch list when pay is the only failing check, whatever they pay, tagged **YOUR AGENCY**. For someone who wants to see every promotion or lateral move at home while other agencies must clear a higher floor. |
+| `current_agency.job_series` | `[]` | Occupational series that count as relevant in those postings only, such as general ones (`"0301"`, `"0343"`) you'd consider at your agency but not everywhere. Added to `search.target_job_series`. |
 
-Every key in this table except `watch_list` under `at_grade` can come from `[target]` instead; a value you set here always wins.
+Every key in this table except `watch_list` under `at_grade` and `current_agency` can come from `[target]` instead; a value you set here always wins.
 
 **Exclusions** (all hard no)
 
@@ -196,7 +198,7 @@ To recognize them, the run history (`usajobs_job_history.json`) records each pos
 | `presets` | `[]` | Applicant types, below. They fill in the other keys; any key you set yourself wins, and their hiring paths are added to yours. |
 | `service` | `"none"` | `competitive`, `excepted`, or `none` (not a federal employee). Excepted-service employees qualify for postings open to "fed-excepted". |
 | `has_competitive_status` | `false` | Qualifies you for "fed-competitive" (merit promotion) postings. |
-| `interchange_agency` | `""` | Set if your excepted-service agency has an OPM interchange agreement. Then postings that explicitly invite interchange applicants, or advertise special authorities, count as eligible unless the text denies interchange. A special-authorities badge alone also covers Schedule A, VRA and other authorities, so those matches carry a **VERIFY ELIGIBILITY** flag: check that the announcement accepts interchange candidates before applying. |
+| `interchange_agency` | `""` | Set if your excepted-service agency has an OPM interchange agreement. Then postings that invite interchange applicants count as eligible. So do two weaker kinds, with a **VERIFY ELIGIBILITY** flag: postings open to competitive-service employees that don't mention interchange agreements, and postings that advertise special authorities, a badge that also covers Schedule A, VRA and others. An agreement lets you be considered for competitive-service jobs whether or not a posting names it, but the hiring agency decides whom it accepts, so ask the posting's HR contact before applying. Postings that say interchange candidates aren't eligible fail the eligibility check. |
 | `additional_hiring_paths` | `[]` | USAJOBS hiring-path codes you qualify for: `vet`, `mspouse`, `student`, `graduates`, `disability`, `fed-transition`, `nguard`, `native`, `overseas`, `peace`, `land` (the [USAJOBS code list](https://developer.usajobs.gov/General/Hiring-Paths)). Other values get a warning, since they never match. |
 
 Postings open to the public always pass.
@@ -209,7 +211,7 @@ A preset says which hiring paths an applicant type can use. It doesn't prove you
 |---|---|---|
 | `public` | nothing beyond the defaults | Anyone. Only announcements open to the public pass; federal-only (merit promotion) announcements don't. [USAJOBS](https://help.usajobs.gov/working-in-government/unique-hiring-paths/public) |
 | `competitive-fed` | `service = "competitive"`, `has_competitive_status = true` | Current competitive-service employees with status, which comes from a career or career-conditional appointment (SF-50 block 34). Add your agency under `[profile]` so its internal postings count. [5 CFR 212.301](https://www.ecfr.gov/current/title-5/section-212.301) |
-| `excepted-fed` | `service = "excepted"` | Current excepted-service employees. They generally can't apply to merit promotion postings unless their agency has an OPM interchange agreement; set `interchange_agency` if yours does, and the agreement's own conditions apply. [5 CFR 6.7](https://www.ecfr.gov/current/title-5/section-6.7), [USAJOBS](https://help.usajobs.gov/working-in-government/unique-hiring-paths/federal-employees) |
+| `excepted-fed` | `service = "excepted"` | Current excepted-service employees. They generally can't apply to merit promotion postings unless their agency has an OPM interchange agreement; set `interchange_agency` if yours does (it keeps those postings, most of them flagged to verify), and the agreement's own conditions apply. [5 CFR 6.7](https://www.ecfr.gov/current/title-5/section-6.7), [USAJOBS](https://help.usajobs.gov/working-in-government/unique-hiring-paths/federal-employees) |
 | `veteran` | adds `vet` | VEOA covers preference eligibles and veterans separated after 3 or more years of continuous active service under honorable conditions. It applies to merit promotion announcements open outside the agency's workforce, not to excepted-service positions. VRA and the 30% or more disabled authority have their own rules. 5 U.S.C. 3304(f), [OPM](https://www.opm.gov/fedshirevets/hiring-officials/strategic-recruitment-and-hiring/military-spouses-family-members/tabs/veterans-employment-opportunities-act/) |
 | `military-spouse` | adds `mspouse` | Spouses of active-duty members, of members retired or separated with a 100% disability rating, and un-remarried widows or widowers of members killed on active duty. From January 1, 2029, active-duty spouses are limited to one appointment per permanent change of station. [5 CFR 315.612](https://www.ecfr.gov/current/title-5/section-315.612) |
 | `student` | adds `student` | Pathways Internship: enrolled or accepted, at least half time, in a qualifying degree, certificate or career and technical program, for the whole internship. [5 CFR 362.202, 362.203](https://www.ecfr.gov/current/title-5/part-362) |

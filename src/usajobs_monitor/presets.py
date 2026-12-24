@@ -72,8 +72,8 @@ PRESETS: dict[str, Preset] = {p.name: p for p in (
     Preset(
         "excepted-fed", "Current federal employee, excepted service",
         "Public announcements plus those open to excepted-service employees. With eligibility.interchange_agency "
-        "set, competitive-service announcements that invite OPM interchange candidates or advertise special "
-        "authorities are kept too.",
+        "set, competitive-service announcements are kept too: those that invite OPM interchange candidates as "
+        "eligible, the rest flagged VERIFY ELIGIBILITY because each agency decides whether it accepts them.",
         service="excepted",
         caveat="Excepted-service employees generally cannot apply to merit promotion announcements unless "
                "their agency has an OPM interchange agreement; the agreement sets the conditions.",
