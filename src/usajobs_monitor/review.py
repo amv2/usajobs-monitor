@@ -178,6 +178,8 @@ def applicant_label(config: dict[str, Any]) -> str:
 SPECIAL_AUTHORITIES_BASIS = "Special authorities advertised"
 COMPETITIVE_SERVICE_BASIS = "Open to competitive-service federal employees"
 VERIFY_ELIGIBILITY_FLAG = "VERIFY ELIGIBILITY"
+# On the watch list because of ``filters.current_agency``, not a watch-list grade.
+OWN_AGENCY_FLAG = "YOUR AGENCY"
 
 
 def own_agency_rule(job: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
@@ -210,6 +212,8 @@ INTERCHANGE_INVITATIONS = (
     r"\bapplying (?:with|under|through|based on|on the basis of) (?:an? |the )?(?:opm )?interchange agreement",
     r"\binterchange agreements? with other merit systems eligibles?\b",
     r"\bor (?:is |are )?covered by (?:an? |the )?(?:opm )?interchange agreement",
+    r"\beligible under (?:an? |the )?opm[- ]approved interchange agreement",
+    r"\beligibility under (?:an? |the )?interchange agreement with other merit systems",
 )
 # A posting that wants to see competitive status on the SF-50, which an interchange candidate's doesn't show.
 STATUS_PROOF = re.compile(r"\bblock 34\b|\b(?:show|prov|indicat|document|verif)\w*\b.{0,80}\bcompetitive (?:service )?(?:status|eligibility)\b")
@@ -264,7 +268,8 @@ def eligibility_screen(job: dict[str, Any], config: dict[str, Any]) -> tuple[str
                     "covers Schedule A, VRA and other authorities, so confirm the announcement accepts interchange "
                     "candidates and check SF-50 requirements"), None
         if "fed-competitive" in paths and not interchange_denied:
-            asks = "asks for proof of competitive status and " if wants_status else ""
+            asks = ("asks for proof of competitive status, which an excepted-service SF-50 doesn't show, and "
+                    if wants_status else "")
             return (f"{COMPETITIVE_SERVICE_BASIS}; potential {interchange_agency} interchange route. The posting "
                     f"{asks}doesn't say whether it accepts interchange candidates, so ask its HR contact "
                     "before applying"), None

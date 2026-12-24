@@ -15,7 +15,7 @@ from .jobs import (GS_SCALE_PAY_PLANS, close_date, grade_numbers, job_id, job_pa
                    salary_upper)
 from .reasons import Code, code_of, is_hard_no
 from .reposts import EARLIER_POSTINGS, Link, earlier_postings, links_text, posting_facts, same_job_links
-from .review import VERIFY_ELIGIBILITY_FLAG, ReviewResult, needs_eligibility_check, own_agency_rule
+from .review import OWN_AGENCY_FLAG, VERIFY_ELIGIBILITY_FLAG, ReviewResult, needs_eligibility_check, own_agency_rule
 
 HISTORY_NAME = "usajobs_job_history.json"
 # Every decision status, in the order ``decide`` counts and names them. Add a status here,
@@ -594,6 +594,8 @@ def build_view(results: list[ReviewResult], config: dict[str, Any], history: dic
         if not baseline and (number not in previous
                              or (number in lists and not was_listed(previous[number]))):
             tags.append("NEW")
+        if lists.get(number) == "watch" and own_agency_rule(r.job, config):
+            tags.append(OWN_AGENCY_FLAG)
         if needs_eligibility_check(r):
             tags.append(VERIFY_ELIGIBILITY_FLAG)
         closes = close_date(r.job)

@@ -98,8 +98,11 @@ class WordingTests(unittest.TestCase):
     def test_active_filters(self):
         text = "\n".join(active_filters_text(config(current_agency=OWN), "job_decisions.csv"))
         self.assertIn("Example Agency", text)
-        self.assertIn("from grade 14 up", text)
-        self.assertIn("0301", text)
+        self.assertIn("At your agency (Example Agency), GS and GG postings from grade 14 up", text)
+        self.assertIn("job series 0301 also counts as relevant", text)
+        both = config(current_agency={"min_grade": 14, "job_series": ["0301", "0343"]})
+        self.assertIn("job series 0301, 0343 also count as relevant",
+                      "\n".join(active_filters_text(both, "job_decisions.csv")))
         self.assertNotIn("from grade", "\n".join(active_filters_text(config(), "job_decisions.csv")))
 
 
@@ -162,6 +165,14 @@ class NewFlagTests(unittest.TestCase):
         second = self.run_view(config(current_agency=OWN), first.history, DAY_2)
         self.assertNotIn("NEW", second.flags.get("123456789", []))
         self.assertTrue(second.history["jobs"]["123456789"]["listed"])
+
+    def test_your_agency_tag_only_on_the_watch_list(self):
+        settings = config(current_agency=OWN, watch_list={"pay_plans": ["GS"], "grades": [15]})
+        view = self.run_view(settings, None, DAY_1)
+        self.assertEqual(view.flags["123456789"], ["YOUR AGENCY"])
+        self.assertEqual(view.flags["222222222"], [])  # a match: no tag needed
+        other = self.run_view(settings, None, DAY_1, job(agency="Another Agency", plan="GS", low="15", high="15"))
+        self.assertEqual(other.flags["123456789"], [])
 
     def test_still_filtered_out_posting_is_not_new_again(self):
         first = self.run_view(config(), None, DAY_1)

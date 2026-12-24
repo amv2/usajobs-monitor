@@ -136,7 +136,7 @@ Rates are base × (1 + locality %), rounded to the nearest dollar, capped at Exe
 | `min_gs_grade` | none | For GS-scale postings, the top grade must reach this for a match. A posting below it fails the pay rule ("top grade GS-14 is below GS-15"), so it can still be a near miss or on the watch list. Other pay plans are judged by `salary_upper_must_exceed` alone. |
 | `watch_list.pay_plans` | `[]` | Pay plans for the watch list, for example `["GS", "GG"]`. |
 | `watch_list.grades` | `[]` | Grades for the watch list. A posting qualifies when its grade range includes one. Empty `watch_list` = no watch list. |
-| `current_agency.min_grade` | none | 1 to 15. GS-scale postings at your own agency (`profile.current_agency_terms`) whose top grade reaches this stay on the watch list when pay is the only failing check, at any pay. For someone who wants to see every promotion or lateral move at home while other agencies must clear a higher floor. |
+| `current_agency.min_grade` | none | 1 to 15. GS-scale postings at your own agency (`profile.current_agency_terms`) whose top grade reaches this stay on the watch list when pay is the only failing check, whatever they pay, tagged **YOUR AGENCY**. For someone who wants to see every promotion or lateral move at home while other agencies must clear a higher floor. |
 | `current_agency.job_series` | `[]` | Occupational series that count as relevant in those postings only, such as general ones (`"0301"`, `"0343"`) you'd consider at your agency but not everywhere. Added to `search.target_job_series`. |
 
 Every key in this table except `watch_list` under `at_grade` and `current_agency` can come from `[target]` instead; a value you set here always wins.

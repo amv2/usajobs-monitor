@@ -134,7 +134,10 @@ class EligibilityTests(unittest.TestCase):
         for wording in ["If you are applying under an interchange agreement, submit your SF-50.",
                         "Applying with an OPM interchange agreement: provide proof of eligibility.",
                         "Interchange Agreement with Other Merit Systems Eligible: submit an SF-50.",
-                        "Open to current federal employees with status or covered by an interchange agreement."]:
+                        "Open to current federal employees with status or covered by an interchange agreement.",
+                        "Employees eligible under an OPM approved interchange agreement, block 34 may contain a 1 or 2.",
+                        "Status candidates (which includes eligibility under an interchange agreement with other "
+                        "Merit Systems)."]:
             with self.subTest(wording=wording):
                 basis, reason = self.screen(self.job(["fed-competitive"], RequiredDocuments=wording))
                 self.assertIsNone(reason)
