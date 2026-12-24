@@ -63,6 +63,16 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(fetch.call_args.args[0]["Keyword"], "budget analyst")
         self.assertEqual((len(out["results"]), out["truncated"]), (1, True))
 
+    def test_search_days_must_be_in_the_usajobs_range(self):
+        with self.fetch(job("2")) as fetch:
+            tools.search_jobs(self.settings, days=60)
+        self.assertEqual(fetch.call_args.args[0]["DatePosted"], 60)
+        for days in (-1, 61):
+            with self.fetch() as fetch, self.assertRaises(tools.ToolInputError) as caught:
+                tools.search_jobs(self.settings, days=days)
+            self.assertIn("0 to 60", str(caught.exception))
+            fetch.assert_not_called()
+
     def test_hidden_decisions_are_respected(self):
         self.settings.decisions_path.write_text("control_number,status,note\n2,not_interested,\n")
         with self.fetch(job("2")):
@@ -126,6 +136,22 @@ class ServerTests(unittest.TestCase):
                 asyncio.run(self.server.call_tool("screen_eligibility", {"control_number": "1"}))
         self.assertIn("KeyError", str(caught.exception))
         self.assertNotIn("xyz", str(caught.exception))
+
+
+class ServerRequirementTests(unittest.TestCase):
+    def test_mcp_1x_or_no_mcp_gets_a_clear_error(self):
+        from usajobs_monitor import mcp_server
+        # mcp 1.x has no mcp.server.mcpserver; None in sys.modules makes the import fail the same way.
+        with mock.patch.dict("sys.modules", {"mcp.server.mcpserver": None}):
+            with self.assertRaises(RuntimeError) as caught:
+                mcp_server.build_server(lambda profile: profile)
+        self.assertEqual(str(caught.exception), 'the MCP server needs the mcp extra, with mcp 2 or later: '
+                                                'pip install --upgrade "usajobs-monitor[mcp]"')
+
+    def test_extra_requires_mcp_2(self):
+        import tomllib
+        project = tomllib.loads((Path(__file__).resolve().parent.parent / "pyproject.toml").read_text())["project"]
+        self.assertEqual(project["optional-dependencies"]["mcp"], ["mcp>=2"])
 
 
 class RunIntegrationTests(unittest.TestCase):
@@ -198,6 +224,13 @@ class FitCommandTests(unittest.TestCase):
         self.assertIn("Nothing was sent", out)
         self.assertIn("RESUME BODY", out)
         make.assert_not_called()
+
+    def test_preview_shows_the_master_resume_instructions(self):
+        _, plain, _ = self.run_cli({}, "--preview")
+        self.assertNotIn("master resume", plain)
+        code, out, _ = self.run_cli({"resume_is_master": True}, "--preview")
+        self.assertEqual(code, 0)
+        self.assertIn("The resume is the person's master resume", out)
 
     def test_refuses_to_send_without_consent(self):
         with mock.patch.object(fit, "make_provider") as make:

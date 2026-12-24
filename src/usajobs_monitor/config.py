@@ -4,8 +4,12 @@ TOML and JSON use the same keys. Validation is hand-rolled so errors name the
 exact setting (``filters.watch_list.grades[0]: expected an integer``) instead
 of failing with a ``KeyError`` deep in a review. Credentials come from the
 ``USAJOBS_EMAIL`` / ``USAJOBS_API_KEY`` environment variables, or from the OS
-keychain when the optional ``keyring`` extra is installed; a ``credentials``
-block in the file is still accepted, with a warning.
+keychain when the optional ``keyring`` extra is installed. A ``credentials``
+block with values in the file is an error (it was a warning before 0.5).
+
+Deprecated settings still work but each use adds a warning that names what to
+do instead and ``DEPRECATED_REMOVAL``, the release that drops them
+(docs/DEPRECATIONS.md lists them).
 """
 
 from __future__ import annotations
@@ -23,18 +27,21 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from . import keychain
+from .jobs import TRAVEL_LEVELS
 
 DEFAULT_CONFIG_NAME = "usajobs-monitor.toml"
 PLACEHOLDER_VALUES = {"", "PUT_YOUR_USAJOBS_API_KEY_HERE", "PUT_YOUR_EMAIL_HERE"}
+CREDENTIAL_ENV = {"email": "USAJOBS_EMAIL", "api_key": "USAJOBS_API_KEY"}
+DEPRECATED_REMOVAL = "0.6"  # the release that removes what 0.5 deprecates
 SERVICE_VALUES = ("competitive", "excepted", "none")
 
 DEFAULT_TEMPORARY_TERMS = [
-    "temporary promotion", "temporary appointment", "not-to-exceed", "not to exceed", " nte ",
+    "temporary promotion", "temporary appointment", "not-to-exceed", "not to exceed", "nte",
     "term appointment", "term-limited", "time-limited", "detail appointment", "detail opportunity",
     "detail assignment",
 ]
 DEFAULT_SENIOR_EXECUTIVE_TERMS = [
-    "senior executive service", " ses ", " sl ", " st ", "executive director", "deputy director",
+    "senior executive service", "ses", "sl", "st", "executive director", "deputy director",
     "senior authority",
 ]
 DEFAULT_SCORING = {
@@ -50,34 +57,46 @@ DEFAULT_SCORING = {
 }
 DEFAULT_REPORT_TITLE = "USAJOBS Job Monitor"
 CLOSING_SOON_DAYS = 3  # report.closing_soon_days: flag postings closing within this many days
-REPORT_FORMATS = ("docx", "xlsx", "html", "csv")
+KEEP_RUNS = 0  # report.keep_runs: run folders to keep in reports/runs; 0 keeps every one
+# search.date_posted_days is sent to USAJOBS as DatePosted, which accepts 0 to 60.
+DATE_POSTED_DAYS = 14
+MAX_DATE_POSTED_DAYS = 60
+REPORT_FORMATS = ("docx", "xlsx", "html", "csv", "ics")
 DEFAULT_REPORT_FORMATS = ("docx", "xlsx")
 
 # Delivery secrets live only in environment variables (or the keychain under
 # the same names). Each channel names the variables it reads; the defaults below apply when a ``*_env`` key is left out.
-DELIVERY_CHANNELS = ("email", "discord", "slack", "ntfy")
+DELIVERY_CHANNELS = ("email", "discord", "slack", "ntfy", "webhook")
 DELIVERY_SECRET_ENV = {
     "email": {"password_env": "USAJOBS_SMTP_PASSWORD"},
     "discord": {"webhook_url_env": "USAJOBS_DISCORD_WEBHOOK_URL"},
     "slack": {"webhook_url_env": "USAJOBS_SLACK_WEBHOOK_URL"},
     "ntfy": {"topic_env": "USAJOBS_NTFY_TOPIC", "token_env": "USAJOBS_NTFY_TOKEN"},
+    "webhook": {"url_env": "USAJOBS_WEBHOOK_URL", "secret_env": "USAJOBS_WEBHOOK_SECRET"},
 }
+# Secrets a channel uses only when their variable holds a value.
+OPTIONAL_SECRET_ENV = {"token_env", "secret_env"}
 SMTP_SECURITY = {"ssl": 465, "starttls": 587}
 TARGET_MATCH_MODES = ("at_grade", "above_grade")
-# Pay floors a [target] fills in. A value set in [filters] always wins.
-TARGET_FILTER_KEYS = ("salary_upper_must_exceed", "near_miss_upper_salary_must_exceed",
-                      "near_miss_min_gs_grade", "min_gs_grade", "watch_list")
-ENV_NAME = r"[A-Za-z_][A-Za-z0-9_]{0,99}"
+SUPERVISORY_CHOICES = ("any", "only", "exclude")  # filters.supervisory
 # The optional AI add-on ([ai]); see fit.py. Nothing here is used unless asked for.
 # Ready-made setups for AI command-line tools people already have, so a profile names
 # the tool instead of spelling out its flags. Each runs with its file and shell tools
 # off, because postings are untrusted text. ``ai.model``, when set, is added with the
 # tool's model flag (``ollama`` needs one: it is the model to run). claude's --safe-mode
-# also leaves out your CLAUDE.md, memory, plugins and MCP servers.
+# also leaves out your CLAUDE.md, memory, plugins and MCP servers. ``signed_out`` (text
+# the tool prints when its sign-in is missing or expired) and ``login`` are optional, and
+# so are ``token_env`` (a variable the tool reads a long-lived sign-in token from: the
+# keychain can supply it, for schedules) and ``token_login`` (the command that makes one).
 AI_PRESETS: dict[str, dict[str, Any]] = {
     "claude-cli": {"program": "claude", "model_flag": "--model",
                    "args": ["-p", "--safe-mode", "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
-                            "--no-session-persistence"]},
+                            "--no-session-persistence"],
+                   # What claude prints when it can't sign in, and the command that fixes it.
+                   "signed_out": ("failed to authenticate", "not logged in", "run /login"),
+                   "login": "claude auth login",
+                   # 'claude setup-token' prints a one-year token; claude reads it from this variable.
+                   "token_env": "CLAUDE_CODE_OAUTH_TOKEN", "token_login": "claude setup-token"},
     "codex-cli": {"program": "codex", "model_flag": "--model",
                   "args": ["exec", "--sandbox", "read-only", "--skip-git-repo-check", "-"]},
     "gemini-cli": {"program": "gemini", "model_flag": "--model",
@@ -106,12 +125,13 @@ OPENAI_LOCAL_HOSTS = ("localhost", "host.docker.internal")
 OPENAI_FORMATS = ("json_schema", "json_object", "none")
 # A model name, never something a tool could read as a flag.
 AI_MODEL_NAME = r"[A-Za-z0-9][\w.:/@-]{0,99}"
-AI_PROVIDER_PATH = r"[A-Za-z_][\w.]*:[A-Za-z_]\w*"  # or "package.module:factory"
+AI_PROVIDER_PATH = r"[A-Za-z_][\w.]*:[A-Za-z_]\w*"  # or "package.module:factory" (deprecated)
 # A profile can't run a program or import code on its own: the person running it must
 # also name that program or factory here, outside the file. Shared profiles stay data.
 AI_ALLOW_ENV = "USAJOBS_ALLOW_AI_PROVIDER"
 AI_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 AI_LISTS = ("matches", "watch_list", "near_misses")
+AI_FIT_LEVELS = ("strong", "possible", "stretch", "unlikely")  # fit.FIT_LEVELS, best first
 AI_RESUME_CHOICES = ("all", "match")  # see resume_choice.py
 DEFAULT_AI_MODEL = "claude-opus-5-5"
 DEFAULT_AI_KEY_ENV = "ANTHROPIC_API_KEY"
@@ -222,8 +242,9 @@ class _Checker:
                 self.error(f"{path}.{key}[{index}]", hint or f"does not match {pattern}")
 
 
-def _migrate_old_keys(config: dict[str, Any]) -> None:
-    """Read keys from their pre-package locations (the original usajobs_config.json).
+def _migrate_old_keys(config: dict[str, Any], warnings: list[str]) -> None:
+    """Read keys from their pre-package locations (the original usajobs_config.json),
+    with a deprecation warning for each one used.
 
     New locations win when both are set. ``user_profile.home_zip`` and
     ``rounded_salary_benchmark`` were never used by the search and are dropped.
@@ -232,36 +253,65 @@ def _migrate_old_keys(config: dict[str, Any]) -> None:
         value = config.setdefault(name, {})
         return value if isinstance(value, dict) else None
 
+    def deprecated(old: str, new: str = "") -> None:
+        advice = f"use {new} instead" if new else "it was never used, so remove it"
+        warnings.append(f"{old}: old key; {advice}. Old keys are deprecated and will be removed in "
+                        f"{DEPRECATED_REMOVAL}")
+
     if "resume_folder" in config:
+        deprecated("resume_folder", "paths.resume_folder")
         old = config.pop("resume_folder")
         if (paths := table("paths")) is not None:
             paths.setdefault("resume_folder", old)
-    old_profile = config.pop("user_profile", None)
-    if isinstance(old_profile, dict) and "current_agency" in old_profile:
-        if (profile := table("profile")) is not None:
+    if "user_profile" in config:
+        old_profile = config.pop("user_profile")
+        if not isinstance(old_profile, dict) or not old_profile:
+            deprecated("user_profile", "profile")
+            old_profile = {}
+        for key in old_profile:
+            deprecated(f"user_profile.{key}", "profile.current_agency" if key == "current_agency" else "")
+        if "current_agency" in old_profile and (profile := table("profile")) is not None:
             profile.setdefault("current_agency", old_profile["current_agency"])
     filters = config.get("filters")
     if isinstance(filters, dict) and "current_agency_terms" in filters:
+        deprecated("filters.current_agency_terms", "profile.current_agency_terms")
         old = filters.pop("current_agency_terms")
         if (profile := table("profile")) is not None:
             profile.setdefault("current_agency_terms", old)
 
 
+def file_credential_errors(credentials: Any) -> list[str]:
+    """USAJOBS credentials come only from the environment or the keychain. A value
+    in the file's ``credentials`` block was accepted with a warning until 0.5 and
+    is an error now; empty and placeholder values are still allowed. Never
+    includes a credential value."""
+    if credentials is None:
+        return []
+    if not isinstance(credentials, dict):
+        return ["credentials: expected a table/object"]
+    return [f"credentials.{key}: read only from environment variables or the keychain since 0.5; remove it from "
+            f"the file and set {var}, or save it in the keychain with: usajobs-monitor credentials set {var}"
+            for key, var in CREDENTIAL_ENV.items()
+            if str(credentials.get(key) or "").strip() not in PLACEHOLDER_VALUES]
+
+
 def validate_config(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
     """Return ``(config_with_defaults, warnings)`` or raise ``ConfigError``.
 
-    Credentials are not checked here; ``resolve_credentials`` does that.
+    Credentials in the file are refused here; ``resolve_credentials`` looks up the
+    real ones in the environment and the keychain.
     """
     if not isinstance(raw, Mapping):
         raise ConfigError(["(top level): expected a table/object"])
     config = copy.deepcopy(dict(raw))
     check = _Checker()
-    _migrate_old_keys(config)
+    _migrate_old_keys(config, check.warnings)
 
     check.unknown(config, "", {"version", "credentials", "paths", "profile", "search", "filters",
                                "eligibility", "report", "scoring", "delivery", "target", "ai"})
     if "version" in config and config["version"] != 1:
         check.error("version", "only version 1 is supported")
+    check.errors += file_credential_errors(config.get("credentials"))
 
     paths = check.section(config, "paths")
     check.unknown(paths, "paths", {"reports_dir", "decisions_file", "resume_folder"})
@@ -270,18 +320,27 @@ def validate_config(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
     check.string(paths, "resume_folder", "paths", "")
 
     profile = check.section(config, "profile")
-    check.unknown(profile, "profile", {"current_agency", "current_agency_terms"})
+    check.unknown(profile, "profile", {"current_agency", "current_agency_terms", "current_salary"})
     check.string(profile, "current_agency", "profile", "")
     check.strings(profile, "current_agency_terms", "profile", [])
+    check.number(profile, "current_salary", "profile", None)
+    if type(profile.get("current_salary")) in (int, float) and profile["current_salary"] == 0:
+        check.error("profile.current_salary", "expected your annual salary in dollars, above 0; leave it out to turn "
+                    "the pay comparison off")
 
     search = check.section(config, "search")
     check.unknown(search, "search", {"locations", "radius_miles", "include_remote_jobs", "date_posted_days",
                                      "salary_query_floor", "target_role_keywords", "search_only_keywords",
-                                     "role_title_terms", "target_job_series", "target_agencies"})
+                                     "role_title_terms", "target_job_series", "target_agencies",
+                                     "search_by_series", "search_by_agency", "target_agency_codes"})
     check.strings(search, "locations", "search", None, required=True)
     check.number(search, "radius_miles", "search", 25, integer=True)
     check.boolean(search, "include_remote_jobs", "search", False)
-    check.number(search, "date_posted_days", "search", 14, integer=True)
+    check.number(search, "date_posted_days", "search", DATE_POSTED_DAYS, integer=True)
+    days = search.get("date_posted_days")
+    if isinstance(days, int) and not isinstance(days, bool) and days > MAX_DATE_POSTED_DAYS:
+        check.error("search.date_posted_days",
+                    f"expected 0 to {MAX_DATE_POSTED_DAYS}, the range the USAJOBS search accepts")
     check.number(search, "salary_query_floor", "search", 0)
     check.strings(search, "target_role_keywords", "search", None, required=True)
     check.strings(search, "search_only_keywords", "search", [])
@@ -289,13 +348,16 @@ def validate_config(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
     series_hint = 'expected a 4-digit series like "0510"'
     check.strings(search, "target_job_series", "search", [], pattern=r"\d{4}", hint=series_hint)
     check.strings(search, "target_agencies", "search", [])
+    _check_extra_searches(check, search)
 
     filters = check.section(config, "filters")
     _check_target(check, config, filters)
     check.unknown(filters, "filters", {"salary_upper_must_exceed", "near_miss_upper_salary_must_exceed",
                                        "near_miss_min_gs_grade", "min_gs_grade", "watch_list", "mismatch_terms",
                                        "mismatch_job_series", "excluded_job_series", "exclude_senior_executive",
-                                       "excluded_pay_plans", "senior_executive_terms", "temporary_terms"})
+                                       "excluded_pay_plans", "senior_executive_terms", "temporary_terms",
+                                       "require_telework", "require_remote", "exclude_clearances", "max_travel",
+                                       "supervisory", "hide_reposts_of_not_interested", "excluded_agencies"})
     check.number(filters, "salary_upper_must_exceed", "filters", 0)
     check.number(filters, "near_miss_upper_salary_must_exceed", "filters", 0)
     check.number(filters, "near_miss_min_gs_grade", "filters", None, integer=True)
@@ -303,11 +365,17 @@ def validate_config(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
     check.strings(filters, "mismatch_terms", "filters", [])
     check.strings(filters, "mismatch_job_series", "filters", [], pattern=r"\d{4}", hint=series_hint)
     check.strings(filters, "excluded_job_series", "filters", [], pattern=r"\d{4}", hint=series_hint)
+    # Off by default. Whole names as USAJOBS shows them; a trailing "*" matches any ending.
+    check.strings(filters, "excluded_agencies", "filters", [], pattern=r".*[^\W_].*",
+                  hint='expected a department or agency name such as "Department of the Navy"')
     check.boolean(filters, "exclude_senior_executive", "filters", True)
     check.strings(filters, "excluded_pay_plans", "filters", [], pattern=r"[A-Za-z]{2}",
                   hint="expected a two-letter pay plan code like \"EM\"")
     check.strings(filters, "senior_executive_terms", "filters", DEFAULT_SENIOR_EXECUTIVE_TERMS)
     check.strings(filters, "temporary_terms", "filters", DEFAULT_TEMPORARY_TERMS)
+    _check_posting_details(check, filters, search)
+    # Off by default: twins and re-posts are only marked, never hidden, unless you ask.
+    check.boolean(filters, "hide_reposts_of_not_interested", "filters", False)
     watch = filters.get("watch_list")
     if watch is None:
         filters["watch_list"] = {}
@@ -344,12 +412,23 @@ def validate_config(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
                                   "hiring path code (" + ", ".join(HIRING_PATHS) + "), so it never matches")
 
     report = check.section(config, "report")
-    check.unknown(report, "report", {"title", "formats", "closing_soon_days"})
+    check.unknown(report, "report", {"title", "formats", "closing_soon_days", "applications", "keep_runs",
+                                     "application_status", "save_announcements"})
     check.string(report, "title", "report", DEFAULT_REPORT_TITLE)
+    if isinstance(report.get("title"), str) and not report["title"].strip():
+        report["title"] = DEFAULT_REPORT_TITLE  # a blank title would leave the reports with no heading
     check.number(report, "closing_soon_days", "report", CLOSING_SOON_DAYS, integer=True)
+    check.boolean(report, "applications", "report", True)
+    check.number(report, "keep_runs", "report", KEEP_RUNS, integer=True)
+    check.boolean(report, "application_status", "report", True)
+    check.boolean(report, "save_announcements", "report", True)
     days = report.get("closing_soon_days")
     if isinstance(days, int) and not isinstance(days, bool) and not 1 <= days <= 14:
         check.error("report.closing_soon_days", "expected 1 to 14")
+    if report.get("formats") is None:
+        check.warnings.append(f'report.formats: not set, so {" and ".join(DEFAULT_REPORT_FORMATS)} are used for now. '
+                              f'Set it explicitly: {json.dumps(list(DEFAULT_REPORT_FORMATS))} keeps these reports; '
+                              f'the default changes to ["html", "csv"] in {DEPRECATED_REMOVAL}')
     check.strings(report, "formats", "report", list(DEFAULT_REPORT_FORMATS))
     formats = report.get("formats")
     if isinstance(formats, list) and all(isinstance(f, str) for f in formats):
@@ -371,6 +450,44 @@ def validate_config(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
     if check.errors:
         raise ConfigError(check.errors)
     return config, check.warnings
+
+
+def _check_posting_details(check: _Checker, filters: dict[str, Any], search: dict[str, Any]) -> None:
+    """The optional telework, remote, clearance, travel and supervisory filters, all off by default.
+    ``max_travel`` is stored as the USAJOBS category's own spelling."""
+    check.boolean(filters, "require_telework", "filters", False)
+    check.boolean(filters, "require_remote", "filters", False)
+    check.strings(filters, "exclude_clearances", "filters", [], pattern=r"\S.*",
+                  hint='expected clearance wording such as "Top Secret"')
+    check.string(filters, "supervisory", "filters", "any", choices=SUPERVISORY_CHOICES)
+    travel = filters.get("max_travel")
+    if travel is None or travel == "":
+        filters["max_travel"] = ""
+    else:
+        wanted = " ".join(travel.split()).casefold() if isinstance(travel, str) else None
+        label = next((level for level in TRAVEL_LEVELS if level.casefold() == wanted), None)
+        if label is None:
+            check.error("filters.max_travel", "expected one of " + ", ".join(f'"{level}"' for level in TRAVEL_LEVELS))
+        else:
+            filters["max_travel"] = label
+    if filters.get("require_remote") is True and search.get("include_remote_jobs") is False:
+        check.warnings.append("filters.require_remote: search.include_remote_jobs is off, so only the remote jobs "
+                              "your location searches happen to return can match")
+
+
+def _check_extra_searches(check: _Checker, search: dict[str, Any]) -> None:
+    """The optional searches by job series and by agency code. Both are off by default."""
+    check.boolean(search, "search_by_series", "search", False)
+    check.boolean(search, "search_by_agency", "search", False)
+    check.strings(search, "target_agency_codes", "search", [], pattern=r"[A-Za-z0-9]{2,8}",
+                  hint="expected a USAJOBS organization code (2 to 8 letters and digits), not an agency name; "
+                       "docs/CONFIG_REFERENCE.md says where to look codes up")
+    if search.get("search_by_series") is True and not search.get("target_job_series"):
+        check.warnings.append("search.search_by_series: target_job_series is empty, so no job series searches run")
+    if search.get("search_by_agency") is True and not search.get("target_agency_codes"):
+        check.warnings.append("search.search_by_agency: target_agency_codes is empty, so no agency searches run. "
+                              "They need USAJOBS organization codes, not the names in target_agencies; "
+                              "docs/CONFIG_REFERENCE.md says where to look them up")
 
 
 def _check_presets(check: _Checker, eligibility: dict[str, Any]) -> None:
@@ -481,9 +598,16 @@ def _check_delivery(check: _Checker, config: dict[str, Any]) -> None:
     after environment overrides, by ``delivery.check_channels``."""
     delivery = check.section(config, "delivery")
     check.unknown(delivery, "delivery", {"notify_on_failure", "max_attempts", "timeout_seconds",
-                                         "max_items", "near_misses", *DELIVERY_CHANNELS})
+                                         "max_items", "near_misses", "hide_fit_levels", *DELIVERY_CHANNELS})
     check.boolean(delivery, "notify_on_failure", "delivery", True)
     check.string(delivery, "near_misses", "delivery", "new", choices=("new", "all"))
+    # Messages leave out postings the AI rated at these levels; the reports keep them.
+    check.strings(delivery, "hide_fit_levels", "delivery", [])
+    levels = delivery["hide_fit_levels"]
+    for index, level in enumerate(levels if isinstance(levels, list) else []):
+        if isinstance(level, str) and level not in AI_FIT_LEVELS:
+            check.error(f"delivery.hide_fit_levels[{index}]",
+                        "expected one of " + ", ".join(f'"{name}"' for name in AI_FIT_LEVELS))
     for key, default, low, high in (("max_attempts", 3, 1, 5), ("timeout_seconds", 30, 1, 120),
                                     ("max_items", 5, 1, 25)):
         check.number(delivery, key, "delivery", default, integer=True)
@@ -512,7 +636,7 @@ def _check_delivery(check: _Checker, config: dict[str, Any]) -> None:
         check.boolean(channel, "enabled", path, True)
         for env_key, default in DELIVERY_SECRET_ENV[name].items():
             check.string(channel, env_key, path, default)
-            if isinstance(channel.get(env_key), str) and not re.fullmatch(ENV_NAME, channel[env_key]):
+            if isinstance(channel.get(env_key), str) and not keychain.NAME_PATTERN.fullmatch(channel[env_key]):
                 check.error(f"{path}.{env_key}", "expected an environment variable name like USAJOBS_SMTP_PASSWORD")
         if name == "email":
             check.string(channel, "security", path, "ssl", choices=tuple(SMTP_SECURITY))
@@ -544,13 +668,19 @@ def _check_ai(check: _Checker, config: dict[str, Any]) -> None:
                     + str(ai.get("api_key_env") or DEFAULT_AI_KEY_ENV))
         del ai["api_key"]
     check.unknown(ai, path, {"provider", "model", "effort", "api_key_env", "command", "resume", "resume_choice",
-                             "resume_rules", "send_resume", "fit_notes", "rank", "lists", "max_jobs",
-                             "timeout_seconds", "base_url", "response_format"})
+                             "resume_rules", "resume_is_master", "send_resume", "fit_notes", "rank", "lists",
+                             "max_jobs", "timeout_seconds", "base_url", "response_format"})
     check.string(ai, "provider", path, "anthropic")
     provider = ai.get("provider")
-    if isinstance(provider, str) and provider not in AI_PROVIDERS and not re.fullmatch(AI_PROVIDER_PATH, provider):
-        check.error("ai.provider", "expected " + ", ".join(f'"{name}"' for name in AI_PROVIDERS)
-                    + ', or "package.module:factory"')
+    if isinstance(provider, str) and provider not in AI_PROVIDERS:
+        if not re.fullmatch(AI_PROVIDER_PATH, provider):
+            check.error("ai.provider", "expected " + ", ".join(f'"{name}"' for name in AI_PROVIDERS)
+                        + ', or "package.module:factory"')
+        else:
+            check.warnings.append(f'ai.provider: Python factory providers ("package.module:factory") are deprecated '
+                                  f'and will be removed in {DEPRECATED_REMOVAL}; use provider = "command" with a '
+                                  "program that reads the prompt on standard input and prints the answer "
+                                  "(docs/AI.md, option 7)")
     # The Claude API needs a model; the command-line tools use their own default unless one is set.
     check.string(ai, "model", path, DEFAULT_AI_MODEL if provider == "anthropic" else "")
     model = ai.get("model")
@@ -576,7 +706,7 @@ def _check_ai(check: _Checker, config: dict[str, Any]) -> None:
         check.string(ai, "response_format", path, "")
         check.string(ai, "effort", path, "medium", choices=AI_EFFORTS)
         check.string(ai, "api_key_env", path, DEFAULT_AI_KEY_ENV)
-    if isinstance(ai.get("api_key_env"), str) and ai["api_key_env"] and not re.fullmatch(ENV_NAME, ai["api_key_env"]):
+    if isinstance(ai.get("api_key_env"), str) and ai["api_key_env"] and not keychain.NAME_PATTERN.fullmatch(ai["api_key_env"]):
         check.error("ai.api_key_env", "expected an environment variable name like ANTHROPIC_API_KEY")
     check.strings(ai, "command", path, [])
     if provider == "command" and not ai.get("command"):
@@ -591,6 +721,7 @@ def _check_ai(check: _Checker, config: dict[str, Any]) -> None:
         check.strings(rules, name, "ai.resume_rules", [])
     if rules and ai.get("resume_choice") != "match":
         check.warnings.append('ai.resume_rules: used only with ai.resume_choice = "match"; ignored until then')
+    check.boolean(ai, "resume_is_master", path, False)
     check.boolean(ai, "send_resume", path, False)
     check.boolean(ai, "fit_notes", path, False)
     check.boolean(ai, "rank", path, False)
@@ -612,6 +743,9 @@ def _check_ai(check: _Checker, config: dict[str, Any]) -> None:
                               "AI provider; runs skip fit notes until then")
     if ai.get("rank") is True and ai.get("fit_notes") is not True:
         check.warnings.append("ai.rank: needs ai.fit_notes = true; lists keep their usual order until then")
+    if config["delivery"].get("hide_fit_levels") and ai.get("fit_notes") is not True:
+        check.warnings.append("delivery.hide_fit_levels: postings get a fit level only with ai.fit_notes = true; "
+                              "messages list every posting until then")
 
 
 def _check_openai(check: _Checker, ai: dict[str, Any]) -> None:
@@ -741,28 +875,19 @@ def ai_provider_hint(ai: Mapping[str, Any]) -> str:
             f"{AI_ALLOW_ENV}={shlex.quote(needed)} in the environment (comma-separate several)")
 
 
-def resolve_credentials(config: dict[str, Any], env: Mapping[str, str] | None = None) -> list[str]:
-    """Put credentials into ``config["credentials"]``, preferring the environment,
-    then the keychain, then the file.
+def resolve_credentials(config: dict[str, Any], env: Mapping[str, str] | None = None) -> None:
+    """Put credentials into ``config["credentials"]`` from the environment, then
+    the keychain. Never from the file: ``file_credential_errors`` refuses that.
 
-    Returns warnings. Never includes a credential value in any message.
+    Never includes a credential value in any message.
     """
     env = keychain.environment() if env is None else env
-    warnings: list[str] = []
-    file_creds = config.get("credentials")
-    if file_creds is not None and not isinstance(file_creds, dict):
-        raise ConfigError(["credentials: expected a table/object"])
-    file_creds = file_creds or {}
-    file_has = {key: str(file_creds.get(key) or "").strip() not in PLACEHOLDER_VALUES for key in ("email", "api_key")}
-    if any(file_has.values()):
-        warnings.append("credentials: found in the config file; prefer the USAJOBS_EMAIL and USAJOBS_API_KEY "
-                        "environment variables so the key never sits in a file")
+    errors = file_credential_errors(config.get("credentials"))
+    if errors:
+        raise ConfigError(errors)
     resolved = {}
-    errors = []
-    for key, var in (("email", "USAJOBS_EMAIL"), ("api_key", "USAJOBS_API_KEY")):
+    for key, var in CREDENTIAL_ENV.items():
         value = str(env.get(var) or "").strip()
-        if value in PLACEHOLDER_VALUES:
-            value = str(file_creds.get(key) or "").strip()
         if value in PLACEHOLDER_VALUES:
             errors.append(f"credentials.{key}: missing; set the {var} environment variable"
                           + keychain.missing_hint(env, var))
@@ -770,7 +895,6 @@ def resolve_credentials(config: dict[str, Any], env: Mapping[str, str] | None = 
     if errors:
         raise ConfigError(errors)
     config["credentials"] = resolved
-    return warnings
 
 
 def read_config_file(path: Path) -> dict[str, Any]:
@@ -793,7 +917,7 @@ def load_settings(path: Path | str, env: Mapping[str, str] | None = None, *,
     config_path = Path(path).expanduser().resolve()
     config, warnings = validate_config(read_config_file(config_path) if raw is None else raw)
     if require_credentials:
-        warnings += resolve_credentials(config, env)
+        resolve_credentials(config, env)
     base = config_path.parent
 
     def resolve(value: str) -> Path:
@@ -813,12 +937,13 @@ def load_settings(path: Path | str, env: Mapping[str, str] | None = None, *,
 
 
 def current_agency_terms(config: Mapping[str, Any]) -> list[str]:
-    """Profile terms, falling back to the pre-package ``filters`` location."""
-    terms = (config.get("profile") or {}).get("current_agency_terms")
-    if terms is None:
-        terms = (config.get("filters") or {}).get("current_agency_terms", [])
-    return list(terms or [])
+    return list(config["profile"]["current_agency_terms"])
+
+
+def current_salary(config: Mapping[str, Any]) -> float | None:
+    """Your annual salary from ``profile.current_salary``, or None when the pay comparison is off."""
+    return (config.get("profile") or {}).get("current_salary") or None
 
 
 def scoring(config: Mapping[str, Any]) -> dict[str, float]:
-    return {**DEFAULT_SCORING, **{k: v for k, v in (config.get("scoring") or {}).items() if v is not None}}
+    return dict(config["scoring"])

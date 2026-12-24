@@ -25,20 +25,16 @@ INSTRUCTIONS = (
 
 
 def _server_classes():
-    try:  # mcp 2.x
+    """The server classes from mcp 2 or later (the ``mcp`` extra). mcp 1.x is not
+    supported since 0.5: its import paths differ."""
+    try:
         from mcp.server.mcpserver import MCPServer
         from mcp.server.mcpserver.exceptions import ToolError
         from mcp_types import ToolAnnotations
-        return MCPServer, ToolError, ToolAnnotations
     except ImportError:
-        pass
-    try:  # mcp 1.x
-        from mcp.server.fastmcp import FastMCP
-        from mcp.server.fastmcp.exceptions import ToolError
-        from mcp.types import ToolAnnotations
-        return FastMCP, ToolError, ToolAnnotations
-    except ImportError:
-        raise RuntimeError('the MCP server needs the mcp extra: pip install "usajobs-monitor[mcp]"') from None
+        raise RuntimeError('the MCP server needs the mcp extra, with mcp 2 or later: '
+                           'pip install --upgrade "usajobs-monitor[mcp]"') from None
+    return MCPServer, ToolError, ToolAnnotations
 
 
 def settings_loader(config: Path) -> Callable[[str], Settings]:
@@ -76,10 +72,11 @@ def build_server(load: Callable[[str], Settings]):
         """Search USAJOBS and screen each posting with the user's profile filters and eligibility.
 
         keyword: one search phrase, e.g. "budget analyst". Leave empty to run the profile's own
-        searches (every saved keyword in every saved location; slower).
+        searches (every saved keyword in every saved location, plus its job series and
+        agency searches if turned on; slower).
         location: a city or state, e.g. "Denver, Colorado". Defaults to the profile's locations.
         remote: search remote postings (alone, or with location).
-        days: only postings from the last N days (default: the profile's setting).
+        days: only postings from the last N days, 0 to 60 (default: the profile's setting).
         include_excluded: also list postings that failed hard checks.
         limit: at most this many postings (1-50), matches first.
         profile: a saved profile name; empty uses the server's default.

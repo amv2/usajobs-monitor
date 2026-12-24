@@ -10,6 +10,8 @@ from unittest.mock import patch
 from usajobs_monitor import cli, delivery, keychain
 from usajobs_monitor.config import ConfigError, Settings, resolve_credentials
 
+from support import validated
+
 KEY = "k3y-value-that-must-not-leak"
 
 
@@ -92,7 +94,7 @@ class EnvironmentTests(unittest.TestCase):
     def test_resolve_credentials_reads_the_keychain(self):
         config = {}
         store = FakeStore({"USAJOBS_EMAIL": "me@example.com", "USAJOBS_API_KEY": KEY})
-        self.assertEqual(resolve_credentials(config, keychain.Environment({}, store)), [])
+        resolve_credentials(config, keychain.Environment({}, store))
         self.assertEqual(config["credentials"], {"email": "me@example.com", "api_key": KEY})
 
     def test_missing_credentials_suggest_the_keychain_only_when_it_exists(self):
@@ -105,9 +107,9 @@ class EnvironmentTests(unittest.TestCase):
 
     def test_delivery_secrets_come_from_the_keychain(self):
         hook = "https://hooks.slack.com/services/T000/B000/abc"
-        settings = Settings(config={"delivery": {"slack": {"webhook_url_env": "USAJOBS_SLACK_WEBHOOK_URL"}}},
-                            config_path=Path("x.toml"), reports_dir=Path("."), decisions_path=Path("d.csv"),
-                            resume_folder=None)
+        config = validated({"delivery": {"slack": {"webhook_url_env": "USAJOBS_SLACK_WEBHOOK_URL"}}})
+        settings = Settings(config=config, config_path=Path("x.toml"), reports_dir=Path("."),
+                            decisions_path=Path("d.csv"), resume_folder=None)
         ready = delivery.check_channels(settings.config, keychain.Environment(
             {}, FakeStore({"USAJOBS_SLACK_WEBHOOK_URL": hook})))
         self.assertEqual(ready, [("slack", "ready")])
@@ -203,6 +205,25 @@ class CliTests(unittest.TestCase):
         self.assertIn("USAJOBS_NTFY_TOPIC: stored in the keychain", out)
         self.assertIn("USAJOBS_NTFY_TOKEN: not set (optional)", out)
         self.assertNotIn("topic-secret", out)
+
+    def test_status_lists_the_webhook_url_and_optional_signing_secret(self):
+        config = Path(self.temp.name) / "profile.toml"
+        config.write_text('[search]\nlocations = ["Arlington, Virginia"]\ntarget_role_keywords = ["budget"]\n'
+                          '[delivery.webhook]\n')
+        code, out, err = self.run_cli("credentials", "status", "--config", str(config))
+        self.assertEqual(code, 0)
+        self.assertIn("USAJOBS_WEBHOOK_URL: missing", out)
+        self.assertIn("USAJOBS_WEBHOOK_SECRET: not set (optional)", out)
+
+    def test_status_lists_the_claude_token_for_claude_cli(self):
+        config = Path(self.temp.name) / "profile.toml"
+        config.write_text('[search]\nlocations = ["Arlington, Virginia"]\ntarget_role_keywords = ["budget"]\n'
+                          '[ai]\nprovider = "claude-cli"\nfit_notes = true\nsend_resume = true\n')
+        self.store.values["CLAUDE_CODE_OAUTH_TOKEN"] = "token-secret"
+        code, out, err = self.run_cli("credentials", "status", "--config", str(config))
+        self.assertEqual(code, 0)
+        self.assertIn("CLAUDE_CODE_OAUTH_TOKEN: stored in the keychain", out)
+        self.assertNotIn("token-secret", out + err)
 
     def test_no_keychain_is_reported(self):
         with patch.object(keychain, "default_store", return_value=None):

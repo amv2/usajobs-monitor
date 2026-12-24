@@ -12,16 +12,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from .config import DEFAULT_REPORT_TITLE
 from .presets import PRESETS
 from .series import COMMON_SERIES, find_series
 
 API_KEY_URL = "https://developer.usajobs.gov/apirequest/"
-CHANNEL_CHOICES = ("email", "discord", "slack", "ntfy")
 CHANNEL_SECRETS = {
     "email": ["USAJOBS_SMTP_PASSWORD"],
     "discord": ["USAJOBS_DISCORD_WEBHOOK_URL"],
     "slack": ["USAJOBS_SLACK_WEBHOOK_URL"],
     "ntfy": ["USAJOBS_NTFY_TOPIC"],
+    "webhook": ["USAJOBS_WEBHOOK_URL"],
 }
 
 
@@ -46,7 +47,7 @@ class Answers:
     channels: list[str] = field(default_factory=list)
     email: dict[str, Any] = field(default_factory=dict)
     formats: list[str] = field(default_factory=lambda: ["html", "csv"])
-    title: str = "USAJOBS Job Monitor"
+    title: str = DEFAULT_REPORT_TITLE
 
 
 def _split(value: str, sep: str = ",") -> list[str]:
@@ -221,6 +222,7 @@ class Wizard:
             ("discord", "Discord webhook"),
             ("slack", "Slack webhook"),
             ("ntfy", "ntfy push notification"),
+            ("webhook", "Webhook: the results as JSON for n8n, Zapier, Home Assistant or a script"),
         ], "1")
         a.channels = [p for p in picks if p != "none"]
         if "email" in a.channels:
@@ -302,7 +304,7 @@ def render_profile(a: Answers, *, reports_dir: str = "reports", decisions_file: 
         "",
         "[report]",
         f"title   = {_toml(a.title)}",
-        f"formats = {_toml(a.formats)}   # any of \"html\", \"csv\", \"docx\", \"xlsx\"",
+        f"formats = {_toml(a.formats)}   # any of \"html\", \"csv\", \"docx\", \"xlsx\", \"ics\" (calendar)",
         "",
     ]
     if a.channels:

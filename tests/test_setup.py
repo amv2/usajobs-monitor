@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from usajobs_monitor import cli, profiles
+from usajobs_monitor import api, cli, profiles
 from usajobs_monitor.config import load_settings
 from usajobs_monitor.series import find_series
 from usajobs_monitor.tracking import decision_lines, load_decisions, normalize_status, save_decision
@@ -100,6 +100,17 @@ class WizardTests(unittest.TestCase):
         self.assertNotIn("target", config)
         self.assertEqual(config["report"]["formats"], ["html", "csv"])
 
+    def test_webhook_channel_names_its_variable(self):
+        answers = ["", "", "", "Denver, Colorado", "", "", "", "", "budget", "", "6", ""]
+        wizard, said = scripted(answers)
+        text = render_profile(wizard.run())
+        self.assertIn("[delivery.webhook]", text)
+        self.assertTrue(any("USAJOBS_WEBHOOK_URL" in line for line in said))
+        path = self.base / "p.toml"
+        path.write_text(text)
+        config = load_settings(path, require_credentials=False).config
+        self.assertEqual(config["delivery"]["webhook"]["url_env"], "USAJOBS_WEBHOOK_URL")
+
     def test_invalid_answers_are_asked_again(self):
         wizard, said = scripted(["0", "9,1", "", "Austin, Texas", "x", "10", "maybe", "n", "16", "",
                                  "data", "", "", ""])
@@ -135,7 +146,7 @@ class ProfileTests(unittest.TestCase):
         folder.mkdir(parents=True, exist_ok=True)
         (folder / f"{name}.toml").write_text(
             f'[paths]\nreports_dir = "{reports}"\n[search]\nlocations = ["Denver, Colorado"]\n'
-            'target_role_keywords = ["budget"]\n')
+            'target_role_keywords = ["budget"]\n[report]\nformats = ["html", "csv"]\n')
 
     def cli(self, *argv):
         out, err = io.StringIO(), io.StringIO()
@@ -167,22 +178,82 @@ class ProfileTests(unittest.TestCase):
         self.assertIn("alex", out)
         self.assertIn("sam", out)
 
-    def test_run_all_runs_each_profile_and_refuses_a_shared_reports_folder(self):
-        self.save("alex", "alex/reports")
-        self.save("sam", "sam/reports")
+    def run_all(self, *argv, result=(0, {"run_id": "x"})):
+        """``run --all`` with the search faked; returns the exit code, stderr and the profiles that ran."""
         ran = []
 
         def fake_run(settings, deliver=None, **kwargs):
             ran.append(settings.config_path.stem)
-            return 0, {"run_id": "x"}
+            return result
         with patch("usajobs_monitor.runner.run", fake_run), \
                 patch.dict(os.environ, {"USAJOBS_EMAIL": "a@example.invalid", "USAJOBS_API_KEY": "k"}):
-            code, out, _ = self.cli("run", "--all", "--no-deliver")
-        self.assertEqual((code, ran), (0, ["alex", "sam"]))
+            code, _, err = self.cli("run", *argv)
+        return code, err, ran
+
+    def test_run_all_runs_each_profile_and_skips_a_shared_reports_folder(self):
+        self.save("alex", "alex/reports")
+        self.save("sam", "sam/reports")
+        code, err, ran = self.run_all("--all", "--no-deliver")
+        self.assertEqual((code, ran, err), (0, ["alex", "sam"], ""))
         self.save("sam", "alex/reports")
-        code, _, err = self.cli("run", "--all")
+        self.save("lee", "lee/reports")
+        code, err, ran = self.run_all("--all", "--no-deliver")
+        self.assertEqual((code, ran), (2, ["lee"]))
+        self.assertIn("Profile alex skipped: Profiles alex and sam share the reports folder", err)
+        self.assertIn("Profile sam skipped", err)
+        self.assertIn("2 of 3 profiles did not finish cleanly: alex, sam", err)
+
+    def test_run_all_reports_a_bad_profile_and_runs_the_others(self):
+        self.save("alex", "alex/reports")
+        self.save("sam", "sam/reports")
+        folder = profiles.profiles_dir()
+        (folder / "bad.toml").write_text('[search]\nlocations = "Denver, Colorado"\ntarget_role_keywords = ["budget"]\n')
+        (folder / "broken.toml").write_text("[search\n")
+        code, err, ran = self.run_all("--all", "--no-deliver")
+        self.assertEqual((code, ran), (2, ["alex", "sam"]))
+        self.assertIn("Profile bad skipped: Config problems:\n  - search.locations: expected a list", err)
+        self.assertIn("Profile broken skipped: Config problems:\n  - broken.toml: could not parse", err)
+        self.assertIn("2 of 4 profiles did not finish cleanly: bad, broken", err)
+        # The worst exit code wins: a failed search (1) does not hide a bad profile (2).
+        code, err, _ = self.run_all("--all", "--no-deliver", result=(1, {"run_id": "x"}))
         self.assertEqual(code, 2)
-        self.assertIn("share the reports folder", err)
+        self.assertIn("4 of 4 profiles did not finish cleanly: alex, bad, broken, sam", err)
+
+    def test_a_failed_run_says_why_on_stderr_without_exception_text(self):
+        self.save("alex", "alex/reports")
+        failure = {"stage": "search", "category": "api_http", "http_status": 401,
+                   "detail": "The USAJOBS API answered HTTP 401 Unauthorized. Check USAJOBS_EMAIL and USAJOBS_API_KEY."}
+        for argv in (("--profile", "alex"), ("--all",)):
+            with self.subTest(argv=argv):
+                code, err, _ = self.run_all(*argv, "--no-deliver",
+                                            result=(1, {"run_id": "x", "search_failure": failure}))
+                self.assertEqual(code, 1)
+                self.assertIn(f"Run failed: {failure['detail']}", err)
+                self.assertIn("To see the full error on screen, run: usajobs-monitor search --profile alex", err)
+
+    def test_search_shows_the_reason_and_the_full_error_on_screen(self):
+        from email.message import Message
+        from urllib.error import HTTPError
+
+        from usajobs_monitor import api
+
+        def refused(settings, output):
+            try:
+                try:
+                    raise HTTPError(api.USAJOBS_SEARCH_URL, 401, "Unauthorized", Message(), None)
+                except HTTPError as exc:
+                    raise RuntimeError("USAJOBS API returned HTTP 401: key k3y-2-hide for a@example.invalid") from exc
+            except RuntimeError as exc:
+                raise api.SearchFailed(1, 1) from exc
+        self.save("alex", "alex/reports")
+        with patch("usajobs_monitor.runner.run_search", refused), \
+                patch.dict(os.environ, {"USAJOBS_EMAIL": "a@example.invalid", "USAJOBS_API_KEY": "k3y-2-hide"}):
+            code, _, err = self.cli("search", "--profile", "alex")
+        self.assertEqual(code, 1)
+        self.assertIn("Search failed: The USAJOBS API answered HTTP 401 Unauthorized.", err)
+        self.assertIn("SearchFailed: 1 of 1 searches failed", err)
+        self.assertIn("RuntimeError: USAJOBS API returned HTTP 401: key <USAJOBS_API_KEY> for <USAJOBS_EMAIL>", err)
+        self.assertNotIn("k3y-2-hide", err)
 
     def test_init_writes_into_the_profiles_folder(self):
         answers = iter(["", "Denver, Colorado", "", "", "", "budget analyst", "", "", ""])
@@ -208,6 +279,12 @@ class DecideTests(unittest.TestCase):
         (self.base / "reports" / "usajobs_job_history.json").write_text(json.dumps(
             {"jobs": {"812345600": {"title": "Budget Analyst", "agency": "Example Agency"}}}))
         self.decisions = self.base / "job_decisions.csv"
+        # Offline: the decide list asks USAJOBS for each application's status, and marking a
+        # job applied looks it up to save a copy (see test_announcements).
+        for name, value in (("fetch_opening_status", {}), ("fetch_job", None)):
+            patcher = patch.object(api, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def cli(self, *argv):
         out, err = io.StringIO(), io.StringIO()
@@ -313,6 +390,50 @@ class DecideTests(unittest.TestCase):
         code, out, _ = self.cli("decide")
         self.assertEqual(code, 0)
         self.assertIn("Active applications:", out)
+
+    def test_one_status_list_feeds_the_help_the_aliases_and_the_sets(self):
+        from usajobs_monitor import tracking
+        self.assertEqual(tracking.STATUS_HELP,
+                         "applied, interview, offer, rejected, withdrawn, cancelled, watching, not_interested or clear")
+        self.assertEqual(len(set(tracking.STATUS_ORDER)), len(tracking.STATUS_ORDER))
+        for status in tracking.STATUS_ORDER:
+            self.assertEqual(normalize_status(status), status)
+        self.assertEqual(set(tracking.DECISION_ALIASES.values()), set(tracking.STATUS_ORDER) | {"clear"})
+        self.assertLessEqual(tracking.HIDDEN_STATUSES | tracking.ACTIVE_STATUSES, set(tracking.STATUS_ORDER))
+
+    def test_cancelled_status_keeps_the_application_and_hides_it(self):
+        for alias in ("cancelled", "Canceled", "cancel", "posting cancelled"):
+            self.assertEqual(normalize_status(alias), "cancelled")
+        save_decision(self.decisions, "812345600", "applied", today=date(2026, 10, 24))
+        code, out, err = self.cli("decide", "812345600", "cancelled", "agency", "cancelled", "11/4")
+        self.assertEqual(code, 0, err)
+        self.assertIn("as cancelled by agency (was applied)", out)
+        self.assertIn("hidden from the next run", out)
+        decision = load_decisions(self.decisions)[0]["812345600"]
+        self.assertEqual((decision["status"], decision["applied_on"], decision["note"]),
+                         ("cancelled", "2026-10-24", "agency cancelled 11/4"))
+        lines = decision_lines(load_decisions(self.decisions)[0], date(2026, 11, 5))
+        self.assertEqual(lines[0], "1 cancelled")
+        self.assertNotIn("Active applications:", lines)
+        self.assertIn("applied 2026-10-24; agency cancelled 11/4", lines[-1])
+
+    def test_titles_are_saved_and_listed_with_a_plain_ampersand(self):
+        (self.base / "reports" / "usajobs_job_history.json").write_text(json.dumps(
+            {"jobs": {"812345600": {"title": "Management &amp; Program Analyst", "agency": "Budget &amp;amp; Finance"},
+                      "812345700": {"title": "Budget &amp; Accounting Officer", "agency": ""}}}))
+        code, out, err = self.cli("decide", "812345600", "watching")
+        self.assertEqual(code, 0, err)
+        self.assertIn("(Management & Program Analyst, Budget & Finance)", out)
+        decision = load_decisions(self.decisions)[0]["812345600"]
+        self.assertEqual((decision["title"], decision["agency"]), ("Management & Program Analyst", "Budget & Finance"))
+        # Rows saved by hand or by an older version: decoded when read, and filled from history decoded.
+        with self.decisions.open("a", encoding="utf-8") as f:
+            f.write("812345800,not_interested,,Audit &amp; Review Lead,,,\n812345700,not_interested,,,,,\n")
+        decisions = load_decisions(self.decisions)[0]
+        self.assertEqual(decisions["812345800"]["title"], "Audit & Review Lead")
+        code, out, _ = self.cli("decide")
+        self.assertIn("Budget & Accounting Officer", out)
+        self.assertNotIn("&amp;", out)
 
     def test_list_fills_missing_titles_from_history(self):
         self.decisions.write_text("control_number,status,note\n812345600,not_interested,\n", encoding="utf-8")

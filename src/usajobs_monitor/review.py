@@ -10,8 +10,11 @@ from typing import Any
 from .config import current_agency_terms, scoring
 from .jobs import (
     GS_SCALE_PAY_PLANS,
+    NO,
     NON_PERMANENT_OFFERING_CODES,
     PERMANENT_OFFERING_CODE,
+    TRAVEL_LEVELS,
+    YES,
     as_text,
     collect_text,
     details,
@@ -20,11 +23,14 @@ from .jobs import (
     job_category_codes,
     job_pay_plans,
     mapping_list,
+    plain_text,
+    posting_details,
     salary_upper,
     series_label,
 )
 from .presets import HIRING_PATHS
 from .reasons import Code, Reason
+from .reposts import title_key
 
 # SES and its equivalents (USAJOBS pay plan code list). Agency-specific
 # executive plans such as FDIC EM/EO or FHFA LL go in filters.excluded_pay_plans.
@@ -242,10 +248,32 @@ def eligibility_screen(job: dict[str, Any], config: dict[str, Any]) -> tuple[str
 def occupational_mismatch(job: dict[str, Any], terms: list[str], series: list[str]) -> bool:
     """Title words and job series only; announcement boilerplate ("ChatGPT or Copilot",
     "doctors to nurses", "a physician or other medical professional") is ignored."""
-    title = as_text(job.get("PositionTitle")).lower()
-    if any(re.search(rf"\b{re.escape(term.strip().lower())}s?\b", title) for term in terms if term.strip()):
+    if contains_any(as_text(job.get("PositionTitle")), terms):
         return True
     return bool(set(job_category_codes(job)) & {str(code).strip() for code in series})
+
+
+def agency_name_matches(name: str, entry: str) -> bool:
+    """Whether a ``filters.excluded_agencies`` entry names ``name``. The whole name must match,
+    ignoring case, spacing and punctuation, so "Navy" doesn't match "Department of the Navy".
+    A trailing "*" matches any ending, as in ``mismatch_terms``: "Defense *" matches
+    "Defense Logistics Agency"."""
+    prefix = entry.strip().endswith("*")
+    pattern = term_pattern(title_key(entry) + ("*" if prefix else ""))
+    if pattern is None:
+        return False
+    key = title_key(name)
+    return bool(pattern.match(key) if prefix else pattern.fullmatch(key))
+
+
+def excluded_agency_reason(job: dict[str, Any], entries: list[str]) -> Reason | None:
+    """``filters.excluded_agencies``: the posting's department or hiring agency (``OrganizationName``)
+    is one you never want to see. The reason names the posting's own name that matched."""
+    for key in ("DepartmentName", "OrganizationName"):
+        name = " ".join(plain_text(as_text(job.get(key))).split())
+        if name and any(agency_name_matches(name, entry) for entry in entries):
+            return Reason(Code.EXCLUDED_AGENCY, f"excluded agency: {name}")
+    return None
 
 
 def appointment_type_reason(job: dict[str, Any], temporary_terms: list[str]) -> Reason | None:
@@ -257,7 +285,7 @@ def appointment_type_reason(job: dict[str, Any], temporary_terms: list[str]) -> 
     """
     offerings = mapping_list(job.get("PositionOfferingType"))
     codes = {as_text(o.get("Code")).strip() for o in offerings}
-    title = f" {as_text(job.get('PositionTitle')).lower()} "
+    title = as_text(job.get("PositionTitle")).lower()
     if contains_any(title, temporary_terms) or re.search(r"\((?:temporary|term|nte|detail)\b", title):
         return Reason(Code.TEMPORARY, "temporary, term, NTE, or detail appointment (title)")
     if PERMANENT_OFFERING_CODE in codes:
@@ -265,23 +293,57 @@ def appointment_type_reason(job: dict[str, Any], temporary_terms: list[str]) -> 
     non_permanent = sorted(NON_PERMANENT_OFFERING_CODES[c] for c in codes if c in NON_PERMANENT_OFFERING_CODES)
     if non_permanent:
         return Reason(Code.TEMPORARY, f"temporary, term, NTE, or detail appointment ({', '.join(non_permanent)})")
-    label = f" {as_text([o.get('Name') for o in offerings]).lower()} "
-    if contains_any(label, temporary_terms + ["temporary", "term "]):
+    label = as_text([o.get("Name") for o in offerings])
+    if contains_any(label, temporary_terms + ["temporary", "term"]):
         return Reason(Code.TEMPORARY, "temporary, term, NTE, or detail appointment")
     return None
+
+
+def configured_pay_plans(filters: dict[str, Any]) -> set[str]:
+    """``filters.excluded_pay_plans``, upper-cased."""
+    return {str(plan).strip().upper() for plan in filters.get("excluded_pay_plans", []) if str(plan).strip()}
 
 
 def pay_plan_reason(job: dict[str, Any], filters: dict[str, Any]) -> Reason | None:
     """One reason for executive pay plans: built-in SES equivalents plus configured plans."""
     plans = {plan.upper() for plan in job_pay_plans(job)}
-    senior = SENIOR_EXECUTIVE_PAY_PLANS if filters.get("exclude_senior_executive", True) else set()
-    extra = {str(plan).strip().upper() for plan in filters.get("excluded_pay_plans", []) if str(plan).strip()}
+    senior = SENIOR_EXECUTIVE_PAY_PLANS if filters["exclude_senior_executive"] else set()
+    extra = configured_pay_plans(filters)
     hits = sorted(plans & (senior | extra))
     if not hits:
         return None
     if plans & senior:
         return Reason(Code.SENIOR_EXEC_PAY_PLAN, f"senior executive pay plan ({', '.join(hits)})")
     return Reason(Code.EXCLUDED_PAY_PLAN, f"excluded pay plan ({', '.join(hits)})")
+
+
+def on_graded_scale(job: dict[str, Any], filters: dict[str, Any]) -> bool:
+    """True when the posting sits on a numbered grade scale: it lists a pay plan, none
+    of its pay plans is executive (built-in or ``excluded_pay_plans``), and it posts a
+    whole-number grade of 1 or more. GS-15, GG-14 and agency scales such as SK-16 or
+    CG-15 qualify. SES and its equivalents post grade "00", lettered bands (FV-K) and
+    administratively set pay post no usable number, and a posting with no pay plan
+    can't be placed on any scale, so none of those qualify."""
+    plans = {plan.upper() for plan in job_pay_plans(job)}
+    if not plans or plans & (SENIOR_EXECUTIVE_PAY_PLANS | configured_pay_plans(filters)):
+        return False
+    return any(number >= 1 for number in grade_numbers(job))
+
+
+def senior_title_reason(job: dict[str, Any], filters: dict[str, Any]) -> Reason | None:
+    """Executive title terms, for executive jobs the pay plan doesn't reveal.
+
+    Title only: reporting-line boilerplate ("reports to the Deputy Director") must
+    not exclude ordinary analyst postings. A posting on a numbered grade scale is
+    not an executive job whatever its title, so a GS-15 "Deputy Director, Office of
+    Budget" is screened like any other posting; the terms apply only when the pay
+    plan is missing, executive, or has no usable grade.
+    """
+    if not filters["exclude_senior_executive"] or on_graded_scale(job, filters):
+        return None
+    if not contains_any(as_text(job.get("PositionTitle")), filters.get("senior_executive_terms", [])):
+        return None
+    return Reason(Code.SENIOR_EXEC_TITLE, "senior executive or director-level title, not on a graded pay scale")
 
 
 def gs_grade_reason(job: dict[str, Any], min_grade: int | None) -> Reason | None:
@@ -313,6 +375,31 @@ def pay_reason(job: dict[str, Any], filters: dict[str, Any]) -> Reason | None:
     return None
 
 
+def posting_detail_reasons(job: dict[str, Any], filters: dict[str, Any]) -> list[Reason]:
+    """Reasons from the optional telework, remote, clearance, travel and supervisory filters.
+    A detail the posting doesn't give never excludes it."""
+    found = posting_details(job)
+    reasons = []
+    # A remote job has no duty station to telework from, so USAJOBS often marks it not
+    # telework eligible; it still meets a telework requirement.
+    if filters.get("require_telework") and found.telework == NO and found.remote != YES:
+        reasons.append(Reason(Code.NO_TELEWORK, "not telework eligible"))
+    if filters.get("require_remote") and found.remote == NO:
+        reasons.append(Reason(Code.NOT_REMOTE, "not a remote job"))
+    # Whole words, like the other exclusion phrases: "secret" matches "Top Secret/SCI", and "q" doesn't match "required".
+    if found.clearance and contains_any(found.clearance, filters.get("exclude_clearances", [])):
+        reasons.append(Reason(Code.EXCLUDED_CLEARANCE, f"excluded security clearance ({found.clearance})"))
+    limit = filters.get("max_travel")
+    if limit and found.travel and TRAVEL_LEVELS.index(found.travel) > TRAVEL_LEVELS.index(limit):
+        reasons.append(Reason(Code.TRAVEL, f"travel required: {found.travel} (your limit: {limit})"))
+    supervisory = filters.get("supervisory", "any")
+    if supervisory == "only" and found.supervisory == NO:
+        reasons.append(Reason(Code.NOT_SUPERVISORY, "not a supervisory position"))
+    elif supervisory == "exclude" and found.supervisory == YES:
+        reasons.append(Reason(Code.SUPERVISORY, "supervisory position"))
+    return reasons
+
+
 def review_job(job: dict[str, Any], config: dict[str, Any]) -> ReviewResult:
     filters = config["filters"]
     search = config["search"]
@@ -335,14 +422,9 @@ def review_job(job: dict[str, Any], config: dict[str, Any]) -> ReviewResult:
     if temporary_reason:
         reasons.append(temporary_reason)
 
-    plan_reason = pay_plan_reason(job, filters)
+    plan_reason = pay_plan_reason(job, filters) or senior_title_reason(job, filters)
     if plan_reason:
         reasons.append(plan_reason)
-    elif filters.get("exclude_senior_executive", True) and contains_any(
-            f" {as_text(job.get('PositionTitle')).lower()} ", filters.get("senior_executive_terms", [])):
-        # Title only: reporting-line boilerplate ("reports to the Deputy Director")
-        # must not exclude ordinary analyst postings.
-        reasons.append(Reason(Code.SENIOR_EXEC_TITLE, "senior executive or director-level title"))
 
     if occupational_mismatch(job, filters.get("mismatch_terms", []), filters.get("mismatch_job_series", [])):
         reasons.append(Reason(Code.OCCUPATION_MISMATCH, "obvious non-target occupational mismatch"))
@@ -357,6 +439,12 @@ def review_job(job: dict[str, Any], config: dict[str, Any]) -> ReviewResult:
         text_label = f"excluded occupational/job series {code} ({label})" if label else f"excluded occupational/job series {code}"
         reasons.append(Reason(Code.EXCLUDED_SERIES, text_label))
 
+    agency_reason = excluded_agency_reason(job, filters.get("excluded_agencies", []))
+    if agency_reason:
+        reasons.append(agency_reason)
+
+    reasons.extend(posting_detail_reasons(job, filters))
+
     # Role signals: the title is the strongest evidence, then the job series,
     # then keyword phrases found anywhere in the announcement.
     parts: list[tuple[str, float]] = []
@@ -364,7 +452,7 @@ def review_job(job: dict[str, Any], config: dict[str, Any]) -> ReviewResult:
     if keyword_hits:
         parts.append((f"{keyword_hits} target keyword{'s' if keyword_hits != 1 else ''} in the announcement",
                       keyword_hits * weights["keyword"]))
-    title = f" {as_text(job.get('PositionTitle')).lower()} "
+    title = as_text(job.get("PositionTitle"))
     if contains_any(title, search.get("role_title_terms", [])):
         parts.append(("role title term in the title", weights["title"]))
     target_series = {str(code).strip() for code in search.get("target_job_series", [])}

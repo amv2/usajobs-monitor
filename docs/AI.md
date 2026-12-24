@@ -27,11 +27,16 @@ A **subscription** is the monthly plan you sign in to the app with. An **API key
 
 ## Before you start (options 2 to 7)
 
-1. Install the `ai` extra. It adds PDF resume reading, and the Claude API client:
+1. Install the extra your resume and provider need. A PDF resume needs the `pdf` extra, with any provider. The Claude API (`provider = "anthropic"`, option 6) needs the `anthropic` extra. `ai` installs both:
 
    ```bash
-   pip install -e ".[ai]"
+   pipx install --force "usajobs-monitor[pdf]"   # a PDF resume, with any provider but anthropic
+   pipx install --force "usajobs-monitor[ai]"    # the Claude API, plus PDF resumes
    ```
+
+   `--force` replaces the extras you installed before, so list every one you use, for example `"usajobs-monitor[keyring,ai]"`. From a source checkout, use `pip install -e ".[ai]"` instead.
+
+   With a `.docx`, `.md` or `.txt` resume and any provider but `anthropic`, you need no extra: Word files are read with python-docx, which the core install includes.
 
 2. Add your resume and consent to your profile. Then pick a provider from the sections below:
 
@@ -50,7 +55,7 @@ A **subscription** is the monthly plan you sign in to the app with. An **API key
    export USAJOBS_ALLOW_AI_PROVIDER=claude-cli
    ```
 
-   For scheduled runs, put that line in `~/.usajobs_env` (the file the [scheduling examples](../README.md#7-run-it-on-a-schedule) load). `usajobs-monitor check-config` tells you the exact value if it's missing.
+   For scheduled runs, put that line in `~/.usajobs_env` (the file the [scheduling examples](SCHEDULING.md) load). `usajobs-monitor check-config` tells you the exact value if it's missing.
 
 4. **Try one job first.** Use a control number from your last report:
 
@@ -72,8 +77,10 @@ Each run rates at most `max_jobs` postings (10 by default) and remembers the not
 **Setup:**
 
 ```bash
-pip install -e ".[mcp]"
+pipx install --force "usajobs-monitor[mcp]"    # with other extras: "usajobs-monitor[keyring,ai,mcp]"
 ```
+
+The extra installs the [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) 2.x; mcp 1.x isn't supported since 0.5. In the examples below, use the full path that `which usajobs-monitor` prints, and your profile's name.
 
 For the Claude desktop app, add this to `claude_desktop_config.json` (Settings > Developer > Edit Config) and restart the app:
 
@@ -81,8 +88,8 @@ For the Claude desktop app, add this to `claude_desktop_config.json` (Settings >
 {
   "mcpServers": {
     "usajobs": {
-      "command": "/path/to/usajobs-monitor/.venv/bin/usajobs-monitor",
-      "args": ["mcp", "--profile", "default"]
+      "command": "/Users/you/.local/bin/usajobs-monitor",
+      "args": ["mcp", "--profile", "me"]
     }
   }
 }
@@ -91,10 +98,20 @@ For the Claude desktop app, add this to `claude_desktop_config.json` (Settings >
 For Claude Code:
 
 ```bash
-claude mcp add usajobs -- /path/to/usajobs-monitor/.venv/bin/usajobs-monitor mcp --profile default
+claude mcp add usajobs -- /Users/you/.local/bin/usajobs-monitor mcp --profile me
 ```
 
 Then ask, for example: "Use usajobs to search my profile, then compare the matches with my attached resume."
+
+**What Claude can use:** `usajobs-monitor mcp` serves three read-only tools over the [Model Context Protocol](https://modelcontextprotocol.io), so an assistant can search with your filters and explain its answers:
+
+| Tool | What it does |
+|---|---|
+| `search_jobs` | Searches USAJOBS (one keyword and place, or your whole profile) and returns postings sorted into matches, watch list and near misses, with the failed checks for each. |
+| `screen_eligibility` | For one control number: its hiring paths, who may apply, and whether your applicant type has a route in. |
+| `explain_match` | For one control number: its list, every failed check with its code, the relevance score by signal, and your decision if you recorded one. |
+
+The server reads credentials the same way runs do (environment, then keychain), reloads your profile on every call, and accepts a `profile` argument to use another saved profile. It never changes decisions or history, and it never reads or returns your resume. Screening results are aids, not eligibility determinations.
 
 **Good to know:**
 
@@ -127,6 +144,7 @@ Then ask, for example: "Use usajobs to search my profile, then compare the match
 - The tool runs `claude -p --safe-mode --tools "" --strict-mcp-config --disable-slash-commands --no-session-persistence`. Claude gets no tools (no shell, no files, no web) and no MCP servers, ignores your own CLAUDE.md, memory and plugins, and saves no transcript with your resume in it. A plain `claude -p` could run commands, with no prompts at all if your Claude Code settings skip them, while reading job posting text from the internet. With these flags a posting can't make it do anything except write a note.
 - Each posting uses some of your subscription's usage limits.
 - **Scheduled runs:** the installer puts `claude` in `~/.local/bin`, which schedulers often don't search. Add `export PATH="$HOME/.local/bin:$PATH"` to `~/.usajobs_env`. If `claude` can't be found, the run summary says so.
+- **Sign-in for scheduled runs:** the sign-in from `claude auth login` doesn't last forever, and using it doesn't extend it, so a schedule eventually writes no notes until you sign in again. For a schedule, use a one-year token instead: run `claude setup-token` (it opens your browser and prints the token), then save it with `usajobs-monitor credentials set CLAUDE_CODE_OAUTH_TOKEN`, or set that variable where the run happens. The tool hands it to `claude` for each note, and `check-config` says whether it's found. Nothing warns you before the year is up, so note the date and make a new one before then. If `ANTHROPIC_API_KEY` is set where the run happens, `claude` uses that key instead.
 - **Your own command line instead:** to give the full path or extra flags, use option 7 with the same flags, for example `command = ["/Users/you/.local/bin/claude", "-p", "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"]`. `check-config` warns if a `claude` command is missing the safety flags.
 
 ## 3. ChatGPT through the OpenAI Codex CLI
@@ -271,9 +289,32 @@ command  = ["my-model-runner", "--json"]
 
 Allow the whole command line, exactly: `export USAJOBS_ALLOW_AI_PROVIDER='my-model-runner --json'`. Allowing `python3 my_model.py` doesn't let another profile run `python3 -c ...`. The answer must contain the JSON object the prompt asks for. Use `fit --preview` to see the prompt.
 
-**Python code.** Set `provider = "my_package.my_module:make_provider"`, where `make_provider(ai_config, env)` returns an object with `complete(system, prompt) -> str`. Allow it with the same path in `USAJOBS_ALLOW_AI_PROVIDER`. See [`fit.py`](../src/usajobs_monitor/fit.py).
+**Python code.** Run it as a program: `command = ["python3", "/path/to/my_provider.py"]`, where the script reads the prompt from standard input and prints the answer, and allow that command line as above.
+
+The older `provider = "my_package.my_module:make_provider"` form, where `make_provider(ai_config, env)` returns an object with `complete(system, prompt) -> str` and the same path is allowed in `USAJOBS_ALLOW_AI_PROVIDER`, still works but is deprecated: `check-config` and each run warn about it, and it will be removed in 0.6 ([DEPRECATIONS.md](DEPRECATIONS.md)). To move a factory over, the script reads standard input, passes it to your provider's `complete` as the prompt (the instructions come first in that text), and prints what it returns.
 
 ---
+
+## How fit notes work
+
+For each match (and watch-list job, by default), a model reads the posting's qualifications, duties and specialized experience statement next to your resume and writes a short note: each required qualification marked met, unclear or not shown on resume with the resume evidence, a fit level (strong, possible, stretch or unlikely) that never runs ahead of that checklist (one requirement not shown caps it at stretch, two or more at unlikely, an unclear one at possible), gaps, wording to change so an HR specialist gives you credit, and anything to confirm before applying. Notes land in `usajobs_fit_notes.md`, and the fit level also shows on each job in the reports and alerts, with an "AI gaps" line naming what the resume doesn't show. When the checklist lowered the AI's own level, the reports say so, for example "Stretch (AI said Possible)". "Not shown on resume" often means a wording gap rather than missing experience, so check those against what you've actually done.
+
+With `rank = true`, each list is sorted by fit level: strong, possible, then postings without a note, then stretch and unlikely. Nothing is dropped, so a wrong "unlikely" only moves a job down. The AI judges the minimum qualifications from your resume, not how the assessment questionnaire will place you.
+
+Notes are cached by posting, resume and model, so a run three times a week pays only for postings it hasn't reviewed yet. Changing your resume refreshes them. With several resume versions (a folder), each posting is judged by the version that fits it best, and the reports name it, for example "Strong (resume: Budget Director)". By default every version goes into each prompt, ahead of the posting, and the AI picks; with the `anthropic` provider (and `openai` services that cache prompts) the resumes are cached after the first posting of a run and later postings read them at a fraction of the price. A folder you keep adding tailored copies to is fine: past 5 versions, the 5 most recently changed are used. If you keep one long master resume instead and cut it down for each application, point `resume` at it and set `resume_is_master = true`, so the notes don't count its length or a posting's page limit against it.
+
+To send each posting only the version that fits it, set `resume_choice = "match"`. The tool picks on your computer, before anything is sent: first by your own rules, then by which version's distinctive wording best matches the posting's title and qualifications. Prompts get smaller, and less of your resume leaves your computer. The wording pick is deliberately cautious: when no version is well ahead, that posting gets every version as before, so with several similar resumes most postings may still get all of them. Rules are the surest way to steer it. The fit notes say how each version was picked, and `fit <control number> --preview` shows the pick without sending anything. Rules map a version to job series or title words, checked in order:
+
+```toml
+[ai]
+resume_choice = "match"
+
+[ai.resume_rules]
+"Budget Director" = ["0560", "budget"]   # series 0560, or "budget" in the title
+Policy            = ["0301", "policy*"]
+```
+
+Adding or editing a resume re-rates cached postings once. A failed note never fails the run: the reports still publish, and the reason is in the run summary.
 
 ## Privacy and safety, for every option
 
@@ -286,12 +327,16 @@ Allow the whole command line, exactly: `export USAJOBS_ALLOW_AI_PROVIDER='my-mod
 
 ## If something goes wrong
 
+When notes could not be written for some postings, delivered messages open with a line such as "Fit notes: 7 of 8 could not be written (...)" that quotes the first message below.
+
 | Message | Fix |
 |---|---|
 | `ai.provider would run claude ... set USAJOBS_ALLOW_AI_PROVIDER=claude-cli` | Set that variable where the run happens (your shell, or `~/.usajobs_env` for schedules). |
 | `the claude program was not found` | Install the CLI, or add its folder to `PATH` in `~/.usajobs_env`. |
+| `ai.provider claude-cli is not signed in (or its sign-in expired)` | Run `claude auth login` in a terminal on the computer that runs the schedule, then `claude auth status` should say `"loggedIn": true`. The run stops asking after the first posting, so no other notes are written until you sign in. For a schedule, a [one-year token](#2-claude-code-cli) keeps this from happening every few weeks. |
+| `CLAUDE_CODE_OAUTH_TOKEN was refused or has expired` | Run `claude setup-token` and save the new token with `usajobs-monitor credentials set CLAUDE_CODE_OAUTH_TOKEN`. |
 | `ai.provider claude-cli exited with status 1` | Run `claude` once in a terminal to check you're signed in and within your usage limits. Same for `codex` and `gemini`. |
-| `the AI provider did not answer with a JSON object` | The model didn't follow the format. With Ollama, try a larger model. |
+| `the AI provider did not answer with a JSON object` | The model didn't follow the format, twice: an answer that can't be read is asked for once more. Each such answer is kept in that run's folder as `usajobs_fit_raw_<control number>.txt` so you can see what came back. It may quote your resume. It stays with that run's other files, is never sent with your alerts, and is yours to delete. With Ollama, try a larger model. |
 | `api.openai.com rejected the API key` (or another server's name) | Check the key with `usajobs-monitor credentials status`, and that `api_key_env` names the right variable. |
 | `... does not know ai.model, or ai.base_url is wrong` | Check the model name against the service's list, and that `base_url` ends the way the table above shows (usually `/v1`). |
 | `... turned the request down (HTTP 400)` | The model may not do JSON schema output: set `response_format = "json_object"` or `"none"`. If you set `effort`, try without it. |

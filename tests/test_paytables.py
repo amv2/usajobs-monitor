@@ -71,7 +71,7 @@ class TargetConfigTests(unittest.TestCase):
             self.assertEqual(config["filters"][key], value)
 
     def test_above_grade_reproduces_hand_typed_floors(self):
-        config, warnings = validate_config(with_target(match="above_grade"))
+        config, warnings = validate_config({**with_target(match="above_grade"), "report": {"formats": ["html"]}})
         self.assertEqual(warnings, [])
         for key, value in HAND_TYPED.items():
             self.assertEqual(config["filters"][key], value, key)

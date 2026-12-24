@@ -14,7 +14,7 @@ import threading
 import unittest
 from unittest import mock
 
-from usajobs_monitor import fit, resume_choice, resume_text
+from usajobs_monitor import config as config_module, fit, resume_choice, resume_text
 from usajobs_monitor.config import ConfigError, load_settings, validate_config
 from usajobs_monitor.fit import FitError
 from usajobs_monitor.review import review_job
@@ -37,6 +37,26 @@ def job(number="812345600", title="Budget Analyst"):
             "QualificationSummary": "One year of specialized experience at GS-11."}
 
 
+def minimal_pdf(*pages: list[str]) -> bytes:
+    """A PDF with one page per list of lines, in Helvetica, built by hand so the tests need no PDF writer."""
+    kids = " ".join(f"{4 + 2 * index} 0 R" for index in range(len(pages)))
+    objects = ["<< /Type /Catalog /Pages 2 0 R >>", f"<< /Type /Pages /Kids [{kids}] /Count {len(pages)} >>",
+               "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    for index, lines in enumerate(pages):
+        stream = "BT /F1 12 Tf 14 TL 72 720 Td " + " ".join(f"({line}) Tj T*" for line in lines) + " ET"
+        objects.append("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+                       f"/Resources << /Font << /F1 3 0 R >> >> /Contents {5 + 2 * index} 0 R >>")
+        objects.append(f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream")
+    pdf, offsets = b"%PDF-1.4\n", []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(pdf))
+        pdf += f"{number} 0 obj\n{body}\nendobj\n".encode("latin-1")
+    xref = len(pdf)
+    pdf += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    pdf += "".join(f"{offset:010d} 00000 n \n" for offset in offsets).encode()
+    return pdf + f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+
+
 class FakeProvider:
     label = "fake"
 
@@ -52,7 +72,7 @@ class FakeProvider:
 
 class AiConfigTests(unittest.TestCase):
     def test_defaults_keep_ai_off_and_resume_unsent(self):
-        config, warnings = validate_config(BASE)
+        config, warnings = validate_config({**BASE, "report": {"formats": ["html"]}})
         ai = config["ai"]
         self.assertEqual((ai["fit_notes"], ai["send_resume"], ai["provider"], ai["model"]),
                          (False, False, "anthropic", "claude-opus-5-5"))
@@ -63,6 +83,22 @@ class AiConfigTests(unittest.TestCase):
             validate_config({**BASE, "ai": {"api_key": "sk-secret"}})
         self.assertIn("ai.api_key", str(caught.exception))
         self.assertNotIn("sk-secret", str(caught.exception))
+
+    def test_python_factory_provider_is_deprecated(self):
+        def warnings_for(provider):
+            ai = {"provider": provider, **({"command": [provider]} if provider == "command" else {})}
+            with mock.patch.dict(os.environ, {"USAJOBS_ALLOW_AI_PROVIDER": provider}):
+                config, warnings = validate_config({**BASE, "report": {"formats": ["html"]}, "ai": ai})
+            self.assertEqual(config["ai"]["provider"], provider)  # still accepted until 0.6
+            return warnings
+
+        self.assertEqual(warnings_for("my_package.my_module:make_provider"), [
+            'ai.provider: Python factory providers ("package.module:factory") are deprecated and will be removed '
+            'in 0.6; use provider = "command" with a program that reads the prompt on standard input and prints '
+            "the answer (docs/AI.md, option 7)"])
+        for provider in ("command", "claude-cli", "anthropic"):
+            with self.subTest(provider=provider):
+                self.assertFalse(any("deprecated" in w for w in warnings_for(provider)))
 
     def test_bad_values_name_the_setting(self):
         with self.assertRaises(ConfigError) as caught:
@@ -128,13 +164,40 @@ class ResumeTests(unittest.TestCase):
         self.assertIn("Budget Analyst, 2019-2024", text)
         self.assertIn("Skills | Formulation", text)
 
-    def test_pdf_without_markitdown_explains_the_extra(self):
+    @unittest.skipUnless(importlib.util.find_spec("pdfminer"), "pdfminer.six not installed")
+    def test_pdf_pages_become_lines(self):
+        path = self.folder / "Resume.PDF"
+        path.write_bytes(minimal_pdf(["Alex Example   ", "Budget Analyst, 2019-2024"],
+                                     ["Skills: formulation, execution"]))
+        text = resume_text.read_resume(path)
+        self.assertEqual([line for line in text.splitlines() if line],
+                         ["Alex Example", "Budget Analyst, 2019-2024", "Skills: formulation, execution"])
+        self.assertNotIn("\f", text)  # the page break
+
+    @unittest.skipUnless(importlib.util.find_spec("pdfminer"), "pdfminer.six not installed")
+    def test_broken_pdf_is_named_without_its_contents(self):
         path = self.folder / "resume.pdf"
-        path.write_bytes(b"%PDF-1.4")
-        with mock.patch.dict(sys.modules, {"markitdown": None}):
+        path.write_bytes(b"%PDF-1.4\nsecret resume words")
+        with self.assertRaises(resume_text.ResumeError) as caught:
+            resume_text.read_resume(path)
+        self.assertIn("could not read resume.pdf", str(caught.exception))
+        self.assertNotIn("secret", str(caught.exception))
+
+    def test_pdf_without_pdfminer_explains_the_extra(self):
+        path = self.folder / "resume.pdf"
+        path.write_bytes(minimal_pdf(["Alex Example"]))
+        with mock.patch.dict(sys.modules, {"pdfminer": None, "pdfminer.high_level": None}):
             with self.assertRaises(resume_text.ResumeError) as caught:
                 resume_text.read_resume(path)
-        self.assertIn("usajobs-monitor[ai]", str(caught.exception))
+        self.assertIn("needs the pdf extra", str(caught.exception))
+        self.assertIn("usajobs-monitor[pdf]", str(caught.exception))
+
+    def test_other_formats_refused(self):
+        path = self.folder / "resume.html"
+        path.write_text("<p>Budget analyst</p>")
+        with self.assertRaises(resume_text.ResumeError) as caught:
+            resume_text.read_resume(path)
+        self.assertIn("resume.html is not a .md, .txt, .docx or .pdf file", str(caught.exception))
 
     def test_empty_and_huge_files_refused(self):
         empty, huge = self.folder / "a.txt", self.folder / "b.txt"
@@ -176,11 +239,38 @@ class ResumeTests(unittest.TestCase):
     def test_several_resumes_are_named_versions(self):
         (self.folder / "Budget Director.md").write_text("Directed budgets.")
         (self.folder / "Analyst.txt").write_text("Analyzed things.")
-        text = resume_text.read_resumes(resume_text.find_resumes(None, self.folder))
+        text = resume_choice.load_resume_set(None, self.folder, {}).combined
         self.assertIn('<resume_version name="Analyst">\nAnalyzed things.\n</resume_version>', text)
         self.assertIn('<resume_version name="Budget Director">', text)
-        single = resume_text.read_resumes([self.folder / "Analyst.txt"])
+        single = resume_choice.load_resume_set(self.folder / "Analyst.txt", None, {}).combined
         self.assertEqual(single, "Analyzed things.")
+
+
+class ScriptedProvider:
+    """Gives these answers in order; an exception in the list is raised instead."""
+    label = "scripted"
+
+    def __init__(self, *answers):
+        self.answers, self.calls = list(answers), 0
+
+    def complete(self, system, prompt):
+        self.calls += 1
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+# Synthetic answers a model might give instead of the JSON asked for. The marker
+# stands in for resume wording quoted back, which must stay in the raw file.
+MARKER = "SYNTHETIC RESUME LINE 7731"
+UNESCAPED_QUOTES = '{"fit": "possible", "summary": "Your resume says "' + MARKER + '" in quotes.", "requirements": []}'
+STRAY_BRACES = ("Here is the note.\n" + json.dumps({**GOOD_ANSWER, "summary": MARKER})
+                + "\nNote: I read {" + MARKER + "} as budget work.")
+GOOD_JSON = json.dumps(GOOD_ANSWER)
+# The production failure: a full-width comma (U+FF0C) between two fields, the rest valid JSON.
+FW_COMMA, FW_COLON, FW_OPEN, FW_CLOSE = "\uff0c", "\uff1a", "\uff5b", "\uff5d"
+FULLWIDTH_COMMA = GOOD_JSON.replace(', "summary"', FW_COMMA + '"summary"')
 
 
 class FitNoteTests(unittest.TestCase):
@@ -209,6 +299,19 @@ class FitNoteTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"USAJOBS_ALLOW_AI_PROVIDER": "claude-cli"}):
             self.assertNotIn("not allowed", _ai_status(settings))
 
+    def test_status_line_shows_where_the_claude_token_comes_from(self):
+        from usajobs_monitor.cli import _ai_status
+        settings = self.settings(provider="claude-cli")
+        with mock.patch.dict(os.environ, {"USAJOBS_KEYRING": "0"}):
+            os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+            self.assertIn("CLAUDE_CODE_OAUTH_TOKEN: not set, so it uses claude's own sign-in", _ai_status(settings))
+            os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = "token-that-must-not-leak"
+            line = _ai_status(settings)
+        self.assertIn("CLAUDE_CODE_OAUTH_TOKEN: found (environment)", line)
+        self.assertNotIn("token-that-must-not-leak", line)
+        with mock.patch.dict(os.environ, {"USAJOBS_KEYRING": "0"}):
+            self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", _ai_status(self.settings(provider="codex-cli")))
+
     def test_prompt_marks_posting_and_resume_as_data(self):
         settings = self.settings()
         result = review_job(job(), settings.config)
@@ -229,6 +332,133 @@ class FitNoteTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(FitError):
                 fit.parse_fit(bad)
 
+    def raw_files(self):
+        return sorted(path.name for path in self.out.glob(fit.FIT_RAW_PREFIX + "*"))
+
+    def assert_marker_kept_out(self, outcome):
+        for text in (json.dumps(outcome), (self.out / fit.FIT_NOTES_NAME).read_text(encoding="utf-8"),
+                     (self.out / fit.FIT_CACHE_NAME).read_text(encoding="utf-8")):
+            self.assertNotIn(MARKER, text)
+
+    def test_unreadable_answer_is_asked_again_and_kept(self):
+        settings = self.settings()
+        provider = ScriptedProvider(UNESCAPED_QUOTES, GOOD_JSON, GOOD_JSON)
+        outcome = fit.run_fit_notes(settings, self.view(settings, [job("1"), job("2")]), self.out,
+                                    date(2026, 10, 17), provider)
+        self.assertEqual((outcome["status"], outcome["notes"], outcome["failed"], outcome["retried"], provider.calls),
+                         ("ok", 2, 0, 1, 3))
+        self.assertNotIn("message", outcome)
+        # Only the unreadable answer is kept, byte for byte, and only in its own file.
+        self.assertEqual(self.raw_files(), ["usajobs_fit_raw_1.txt"])
+        raw = self.out / "usajobs_fit_raw_1.txt"
+        self.assertEqual(raw.read_bytes().decode("utf-8"), UNESCAPED_QUOTES)
+        if os.name == "posix":
+            self.assertEqual(raw.stat().st_mode & 0o777, 0o600)
+        self.assert_marker_kept_out(outcome)
+
+    def test_two_unreadable_answers_fail_once_and_keep_both(self):
+        settings = self.settings()
+        provider = ScriptedProvider(STRAY_BRACES, "", GOOD_JSON)
+        outcome = fit.run_fit_notes(settings, self.view(settings, [job("1"), job("2")]), self.out,
+                                    date(2026, 10, 17), provider)
+        self.assertEqual((outcome["status"], outcome["notes"], outcome["failed"], outcome["retried"], provider.calls),
+                         ("partial", 1, 1, 1, 3))
+        self.assertEqual(outcome["message"], "the AI provider did not answer with a JSON object")
+        self.assertEqual(self.raw_files(), ["usajobs_fit_raw_1.txt", "usajobs_fit_raw_1_2.txt"])
+        self.assertEqual((self.out / "usajobs_fit_raw_1.txt").read_bytes().decode("utf-8"), STRAY_BRACES)
+        self.assertEqual((self.out / "usajobs_fit_raw_1_2.txt").read_bytes(), b"")
+        self.assertIn("- 1: the AI provider did not answer with a JSON object",
+                      (self.out / fit.FIT_NOTES_NAME).read_text(encoding="utf-8"))
+        self.assert_marker_kept_out(outcome)
+        # Failures are never cached, so the next run asks again.
+        cached = json.loads((self.out / fit.FIT_CACHE_NAME).read_text(encoding="utf-8"))["entries"]
+        self.assertEqual(len(cached), 1)
+
+    def test_provider_errors_are_not_asked_again(self):
+        settings = self.settings()
+        provider = ScriptedProvider(FitError("ai.provider claude-cli exited with status 1"), GOOD_JSON)
+        outcome = fit.run_fit_notes(settings, self.view(settings, [job("1")]), self.out, date(2026, 10, 17), provider)
+        self.assertEqual((outcome["failed"], provider.calls, "retried" in outcome), (1, 1, False))
+        self.assertEqual(self.raw_files(), [])
+        # A provider error on the second try is what's reported; the first answer is still kept.
+        provider = ScriptedProvider(UNESCAPED_QUOTES, FitError("ai.provider claude-cli took longer than 300 seconds"))
+        outcome = fit.run_fit_notes(settings, self.view(settings, [job("3")]), self.out, date(2026, 10, 17), provider)
+        self.assertEqual((outcome["message"], outcome["retried"], provider.calls),
+                         ("ai.provider claude-cli took longer than 300 seconds", 1, 2))
+        self.assertEqual(self.raw_files(), ["usajobs_fit_raw_3.txt"])
+
+    def test_fit_note_asks_once_more_without_a_run_folder(self):
+        # The fit command keeps no files but gets the second try too, for either parse failure.
+        result = review_job(job(), self.settings().config)
+        for first in ("", json.dumps({**GOOD_ANSWER, "fit": "great"})):
+            with self.subTest(first=first):
+                provider = ScriptedProvider(first, GOOD_JSON)
+                self.assertEqual(fit.fit_note(result, "resume", provider)["fit"], "possible")
+                self.assertEqual(provider.calls, 2)
+        provider = ScriptedProvider("no json", "still no json", GOOD_JSON)
+        with self.assertRaises(FitError):
+            fit.fit_note(result, "resume", provider)
+        self.assertEqual(provider.calls, 2)
+
+    def test_full_width_separators_between_fields_are_read(self):
+        self.assertNotEqual(FULLWIDTH_COMMA, GOOD_JSON)
+        self.assertEqual(fit.parse_fit(FULLWIDTH_COMMA), fit.parse_fit(GOOD_JSON))
+        nested = ('{"fit": "strong"' + FW_COMMA + ' "requirements"' + FW_COLON + ' [' + FW_OPEN
+                  + '"requirement": "GS-11"' + FW_COMMA + ' "status": "met"' + FW_CLOSE + ']}')
+        note = fit.parse_fit("Here you go:\n" + nested)
+        self.assertEqual((note["fit"], note["requirements"]),
+                         ("strong", [{"requirement": "GS-11", "status": "met", "evidence": ""}]))
+
+    def test_full_width_text_inside_strings_is_kept_exactly(self):
+        # Every separator full-width; the strings hold full-width punctuation, escaped
+        # quotes, and a backslash right before a closing quote.
+        answer = {**GOOD_ANSWER, "summary": 'Says "budget' + FW_COMMA + ' formulation" in C:\\',
+                  "strengths": ['"' + FW_COLON + FW_OPEN + FW_CLOSE + '"', "\\" + FW_COMMA]}
+        text = json.dumps(answer, ensure_ascii=False, separators=(FW_COMMA, FW_COLON))
+        self.assertIn('C:\\\\"' + FW_COMMA, text)
+        note = fit.parse_fit(text)
+        self.assertEqual((note["summary"], note["strengths"]), (answer["summary"], answer["strengths"]))
+        self.assertEqual(fit.repaired_json('{"a"' + FW_COLON + '"x' + FW_COMMA + 'y"' + FW_COMMA + '"b": "\\"'
+                                           + FW_COMMA + '"}'),
+                         '{"a":"x' + FW_COMMA + 'y","b": "\\"' + FW_COMMA + '"}')
+        self.assertEqual(fit.repaired_json(GOOD_JSON), GOOD_JSON)
+
+    def test_broken_json_with_full_width_commas_is_still_asked_again(self):
+        broken = UNESCAPED_QUOTES.replace(", ", FW_COMMA)
+        for bad in (broken, '{"fit": "possible"' + FW_COMMA + ' "summary": }'):
+            with self.subTest(bad=bad), self.assertRaises(FitError):
+                fit.parse_fit(bad)
+        settings = self.settings()
+        provider = ScriptedProvider(broken, GOOD_JSON)
+        outcome = fit.run_fit_notes(settings, self.view(settings, [job("1")]), self.out, date(2026, 10, 17), provider)
+        self.assertEqual((outcome["status"], outcome["retried"], provider.calls), ("ok", 1, 2))
+        # The raw file has the answer as received, not the repaired one.
+        self.assertEqual((self.out / "usajobs_fit_raw_1.txt").read_bytes().decode("utf-8"), broken)
+
+    def test_repaired_answer_is_not_asked_again_or_counted(self):
+        settings = self.settings()
+        provider = ScriptedProvider(FULLWIDTH_COMMA, GOOD_JSON)
+        outcome = fit.run_fit_notes(settings, self.view(settings, [job("1"), job("2")]), self.out,
+                                    date(2026, 10, 17), provider)
+        self.assertEqual((outcome["status"], outcome["notes"], outcome["failed"], provider.calls), ("ok", 2, 0, 2))
+        self.assertNotIn("retried", outcome)
+        self.assertEqual(self.raw_files(), [])
+        bad_answers = []
+        provider = ScriptedProvider(FULLWIDTH_COMMA, GOOD_JSON)
+        note = fit.fit_note(review_job(job(), settings.config), "resume", provider, bad_answers=bad_answers)
+        self.assertEqual((note["fit"], provider.calls, bad_answers), ("possible", 1, []))
+
+    def test_raw_answer_files_stay_in_the_run_folder(self):
+        fit.save_bad_answers(self.out, "../../etc/passwd x", ["first", "second"])
+        self.assertEqual(sorted(path.name for path in self.out.iterdir()),
+                         ["usajobs_fit_raw_______etc_passwd_x.txt", "usajobs_fit_raw_______etc_passwd_x_2.txt"])
+        self.assertEqual(sorted(path.name for path in self.base.iterdir()), ["resume.md", "run"])
+        # Huge answers are cut, and a folder that can't be written to is skipped quietly.
+        fit.save_bad_answers(self.out, "2", ["x" * (fit.RAW_REPLY_CHARS + 10)])
+        self.assertEqual((self.out / "usajobs_fit_raw_2.txt").stat().st_size, fit.RAW_REPLY_CHARS)
+        fit.save_bad_answers(self.base / "no-such-folder", "3", ["x"])
+        self.assertFalse((self.base / "no-such-folder").exists())
+
     def test_run_writes_notes_and_reuses_the_cache(self):
         settings = self.settings()
         provider = FakeProvider()
@@ -244,6 +474,49 @@ class FitNoteTests(unittest.TestCase):
         again = FakeProvider()
         outcome = fit.run_fit_notes(settings, view, self.out, date(2026, 10, 19), again)
         self.assertEqual((outcome["notes"], outcome["from_cache"], again.calls), (2, 2, []))
+
+    def test_master_resume_setting_changes_the_instructions_and_the_cache(self):
+        self.assertIs(self.settings().config["ai"]["resume_is_master"], False)
+        self.assertEqual(fit.system_prompt(False), fit.SYSTEM_PROMPT)
+        self.assertIn("do not count its length, or a page limit in the posting, against it", fit.system_prompt(True))
+        self.assertTrue(fit.system_prompt(True).startswith(fit.SYSTEM_PROMPT + "\n\nThe resume is"))
+        # Off, the key is the one used before the setting existed, so saved notes still count.
+        self.assertEqual(fit.cache_key("1", "resume", "fake"), fit.cache_key("1", "resume", "fake", False))
+        self.assertNotEqual(fit.cache_key("1", "resume", "fake"), fit.cache_key("1", "resume", "fake", True))
+
+        settings = self.settings()
+        view = self.view(settings, [job("1")])
+        plain = FakeProvider()
+        fit.run_fit_notes(settings, view, self.out, date(2026, 10, 17), plain)
+        self.assertEqual(plain.calls[0][0], fit.SYSTEM_PROMPT)
+        # A note written without the setting isn't reused with it, and the other way round.
+        settings.reports_dir.mkdir()
+        (settings.reports_dir / fit.FIT_CACHE_NAME).write_text((self.out / fit.FIT_CACHE_NAME).read_text())
+        master_settings = self.settings(resume_is_master=True)
+        master = FakeProvider()
+        outcome = fit.run_fit_notes(master_settings, view, self.out, date(2026, 10, 18), master)
+        self.assertEqual((outcome["notes"], outcome["from_cache"]), (1, 0))
+        self.assertEqual(master.calls[0][0], fit.system_prompt(True))
+        (settings.reports_dir / fit.FIT_CACHE_NAME).write_text((self.out / fit.FIT_CACHE_NAME).read_text())
+        again = FakeProvider()
+        outcome = fit.run_fit_notes(master_settings, view, self.out, date(2026, 10, 19), again)
+        self.assertEqual((outcome["from_cache"], again.calls), (1, []))
+
+    def test_master_resume_setting_must_be_true_or_false(self):
+        with self.assertRaises(ConfigError) as caught:
+            self.settings(resume_is_master="yes")
+        self.assertIn("ai.resume_is_master", str(caught.exception))
+
+    def test_notes_carry_the_report_title(self):
+        for title, heading in (("Budget jobs", "# Resume fit notes: Budget jobs"),
+                               ("", "# Resume fit notes: USAJOBS Job Monitor")):
+            with self.subTest(title=title):
+                settings = load_settings(self.base / "p.toml", require_credentials=False, raw={
+                    **BASE, "report": {"title": title},
+                    "ai": {"fit_notes": True, "send_resume": True, "resume": "resume.md"}})
+                view = self.view(settings, [job("1")])
+                fit.run_fit_notes(settings, view, self.out, date(2026, 10, 17), FakeProvider())
+                self.assertEqual((self.out / fit.FIT_NOTES_NAME).read_text().splitlines()[0], heading)
 
     def test_a_changed_resume_misses_the_cache(self):
         self.assertNotEqual(fit.cache_key("1", "resume a", "fake"), fit.cache_key("1", "resume b", "fake"))
@@ -268,6 +541,8 @@ class FitNoteTests(unittest.TestCase):
                                     provider)
         self.assertEqual((outcome["status"], outcome["failed"], len(provider.calls)), ("error", 1, 1))
         self.assertEqual(outcome["message"], "the Claude API rejected the API key")
+        # Both postings count as not written, though only one was asked about.
+        self.assertEqual((outcome["notes"], outcome["postings"]), (0, 2))
 
     def test_unexpected_provider_error_is_contained(self):
         provider = FakeProvider(error=KeyError("resume text that must not leak"))
@@ -531,16 +806,40 @@ class RankedRunTests(unittest.TestCase):
         self.assertEqual(first_sentence(""), "")
 
     def test_without_rank_order_is_unchanged_but_fit_is_shown(self):
-        summary, _ = self.run_search()
+        summary, out = self.run_search()
         self.assertNotIn("ranked", summary["fit_notes"])
         self.assertEqual([m["control_number"] for m in summary["matches"]], ["1", "2", "3"])
         self.assertEqual(summary["matches"][1]["ai_fit"], "Strong")
+        # History keeps each level, for closing-soon reminders once a posting ages out of the search window.
+        history = json.loads((out / "usajobs_job_history.json").read_text(encoding="utf-8"))
+        self.assertEqual({n: e.get("fit_level") for n, e in history["jobs"].items()},
+                         {"1": "unlikely", "2": "strong", "3": "stretch"})
 
     def test_rank_config_defaults_off_and_warns_without_fit_notes(self):
         config, warnings = validate_config(BASE)
         self.assertFalse(config["ai"]["rank"])
         _, warnings = validate_config({**BASE, "ai": {"rank": True}})
         self.assertTrue(any("ai.rank" in w for w in warnings))
+
+    def test_hide_fit_levels_takes_the_fit_levels_and_warns_without_fit_notes(self):
+        self.assertEqual(config_module.AI_FIT_LEVELS, fit.FIT_LEVELS)
+        base = {**BASE, "report": {"formats": ["html", "csv"]}}  # set, so validation has no formats warning
+        config, warnings = validate_config(base)
+        self.assertEqual((config["delivery"]["hide_fit_levels"], warnings), ([], []))
+        config, warnings = validate_config({**base, "delivery": {"hide_fit_levels": ["stretch", "unlikely"]}})
+        self.assertEqual(config["delivery"]["hide_fit_levels"], ["stretch", "unlikely"])
+        self.assertEqual(warnings, ["delivery.hide_fit_levels: postings get a fit level only with ai.fit_notes = true; "
+                                    "messages list every posting until then"])
+        _, warnings = validate_config({**base, "delivery": {"hide_fit_levels": ["unlikely"]},
+                                       "ai": {"fit_notes": True, "send_resume": True}})
+        self.assertFalse(any("hide_fit_levels" in w for w in warnings))
+        for value, error in ((["unlikely", "Unlikely"], 'delivery.hide_fit_levels[1]: expected one of "strong", '
+                                                        '"possible", "stretch", "unlikely"'),
+                             ("unlikely", "delivery.hide_fit_levels: expected a list of strings, not a single string"),
+                             ([3], "delivery.hide_fit_levels[0]: expected a string")):
+            with self.subTest(value=value), self.assertRaises(ConfigError) as caught:
+                validate_config({**base, "delivery": {"hide_fit_levels": value}})
+            self.assertEqual(caught.exception.errors, [error])
 
 
 class ProviderTests(unittest.TestCase):
@@ -567,6 +866,82 @@ class ProviderTests(unittest.TestCase):
         with self.assertRaises(FitError) as caught:
             fit.CommandProvider(["/no/such/program"], 30).complete("s", "p")
         self.assertTrue(caught.exception.fatal)
+
+    def test_signed_out_cli_gets_a_fixed_fatal_message(self):
+        printed = "Failed to authenticate: OAuth session expired and could not be refreshed secret-detail"
+        script = "import sys; print(%r); sys.exit(1)" % printed
+        provider = fit.CommandProvider([sys.executable, "-c", script], 30, "claude-cli", "",
+                                       ("failed to authenticate", "not logged in"), "claude auth login")
+        with self.assertRaises(FitError) as caught:
+            provider.complete("s", "p")
+        self.assertTrue(caught.exception.fatal)
+        self.assertEqual(str(caught.exception), "ai.provider claude-cli is not signed in (or its sign-in expired); "
+                                                "run 'claude auth login' in a terminal on this computer")
+        self.assertNotIn("secret", str(caught.exception))
+        # On standard error too, in any case.
+        script = "import sys; sys.stderr.write('Not Logged In'); sys.exit(1)"
+        provider = fit.CommandProvider([sys.executable, "-c", script], 30, "claude-cli", "", ("not logged in",))
+        with self.assertRaises(FitError) as caught:
+            provider.complete("s", "p")
+        self.assertTrue(caught.exception.fatal)
+        self.assertIn("sign in to it again", str(caught.exception))
+        # Any other failure stays a plain, non-fatal exit status.
+        script = "import sys; print('rate limited'); sys.exit(1)"
+        provider = fit.CommandProvider([sys.executable, "-c", script], 30, "claude-cli", "", ("not logged in",))
+        with self.assertRaises(FitError) as caught:
+            provider.complete("s", "p")
+        self.assertFalse(caught.exception.fatal)
+        self.assertEqual(str(caught.exception), "ai.provider claude-cli exited with status 1")
+
+    def test_claude_cli_preset_knows_its_sign_in_messages(self):
+        provider = fit.make_provider({**self.AI, "provider": "claude-cli", "model": ""},
+                                     env={"USAJOBS_ALLOW_AI_PROVIDER": "claude-cli"})
+        self.assertIn("failed to authenticate", provider.signed_out)
+        self.assertEqual(provider.login, "claude auth login")
+        provider = fit.make_provider({**self.AI, "provider": "codex-cli", "model": ""},
+                                     env={"USAJOBS_ALLOW_AI_PROVIDER": "codex-cli"})
+        self.assertEqual(provider.signed_out, ())
+
+    def test_claude_cli_passes_a_keychain_token_to_claude(self):
+        token = "sk-ant-oat01-token-that-must-not-leak"
+        allow = {"USAJOBS_ALLOW_AI_PROVIDER": "claude-cli"}
+        claude = {**self.AI, "provider": "claude-cli", "model": ""}
+        with mock.patch.dict(os.environ, {"PATH": "/usr/bin"}, clear=True):
+            # Found only in the keychain: claude gets it in a copy of this environment.
+            provider = fit.make_provider(claude, env={**allow, "CLAUDE_CODE_OAUTH_TOKEN": token})
+            self.assertEqual(provider.env, {"PATH": "/usr/bin", "CLAUDE_CODE_OAUTH_TOKEN": token})
+            self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", os.environ)
+            self.assertIn("run 'claude setup-token'", provider.fix)
+            self.assertIn("usajobs-monitor credentials set CLAUDE_CODE_OAUTH_TOKEN", provider.fix)
+            self.assertNotIn(token, provider.fix + provider.label)
+            # No token: claude's own sign-in, as before.
+            provider = fit.make_provider(claude, env=allow)
+            self.assertIsNone(provider.env)
+            self.assertEqual(provider.fix, "")
+            codex = {"USAJOBS_ALLOW_AI_PROVIDER": "codex-cli", "CLAUDE_CODE_OAUTH_TOKEN": token}
+            provider = fit.make_provider({**claude, "provider": "codex-cli"}, env=codex)
+            self.assertIsNone(provider.env)
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": token}):
+            # Already in the environment: claude inherits it.
+            provider = fit.make_provider(claude, env={**allow, "CLAUDE_CODE_OAUTH_TOKEN": token})
+            self.assertIsNone(provider.env)
+            self.assertIn("claude setup-token", provider.fix)
+
+    def test_command_provider_runs_with_its_environment(self):
+        token = "token-that-must-not-leak"
+        env = {**os.environ, "CLAUDE_CODE_OAUTH_TOKEN": token}
+        script = "import os, sys; sys.stdin.read(); print(os.environ.get('CLAUDE_CODE_OAUTH_TOKEN') == %r)" % token
+        provider = fit.CommandProvider([sys.executable, "-c", script], 30, "claude-cli", env=env)
+        self.assertEqual(provider.complete("s", "p").strip(), "True")
+        # Signed out with a token: the fix names the token command, never the token.
+        script = "import sys; print('Failed to authenticate. API Error: 401'); sys.exit(1)"
+        provider = fit.CommandProvider([sys.executable, "-c", script], 30, "claude-cli", "",
+                                       ("failed to authenticate",), "claude auth login", env, "make a new token")
+        with self.assertRaises(FitError) as caught:
+            provider.complete("s", "p")
+        self.assertTrue(caught.exception.fatal)
+        self.assertEqual(str(caught.exception),
+                         "ai.provider claude-cli is not signed in (or its sign-in expired); make a new token")
 
     def test_custom_provider_factory(self):
         module = type(sys)("fake_llm")
@@ -685,6 +1060,17 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual((kwargs["fallbacks"], kwargs["betas"]), ("default", [fit.FALLBACK_BETA]))
 
     @unittest.skipUnless(importlib.util.find_spec("anthropic"), "anthropic not installed")
+    def test_refusal_fallback_is_requested_for_the_models_that_take_it(self):
+        response = mock.Mock(stop_reason="end_turn", content=[mock.Mock(type="text", text=json.dumps(GOOD_ANSWER))])
+        for model, expected in (("claude-fable-5-2", True), ("claude-fable-5-1", True), ("claude-opus-5-5", True),
+                                ("claude-opus-5", True), ("claude-sonnet-5-5", True), ("claude-haiku-5-5", False)):
+            with self.subTest(model=model):
+                provider = fit.make_provider({**self.AI, "model": model}, env={"ANTHROPIC_API_KEY": "test-key"})
+                with mock.patch.object(provider.client.beta.messages, "create", return_value=response) as create:
+                    provider.complete("sys", "prompt")
+                self.assertEqual(create.call_args.kwargs.get("fallbacks"), "default" if expected else None)
+
+    @unittest.skipUnless(importlib.util.find_spec("anthropic"), "anthropic not installed")
     def test_anthropic_refusal_and_errors(self):
         import anthropic
         provider = fit.make_provider({**self.AI, "model": "claude-haiku-5-5"}, env={"ANTHROPIC_API_KEY": "k"})
@@ -744,7 +1130,7 @@ class OpenAIProviderTests(unittest.TestCase):
         raw = {"provider": "openai", "model": "gpt-5", **values}
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("USAJOBS_ALLOW_AI_PROVIDER", None)
-            config, warnings = validate_config({**BASE, "ai": raw})
+            config, warnings = validate_config({**BASE, "report": {"formats": ["html"]}, "ai": raw})
         return config["ai"], warnings
 
     def serve(self, *replies):
@@ -904,12 +1290,24 @@ class OpenAIProviderTests(unittest.TestCase):
 class CoreWithoutAiTests(unittest.TestCase):
     def test_core_imports_without_ai_packages(self):
         code = ("import sys\n"
-                "for name in ('anthropic', 'markitdown', 'mcp'): sys.modules[name] = None\n"
+                "for name in ('anthropic', 'pdfminer', 'mcp'): sys.modules[name] = None\n"
                 "import usajobs_monitor.cli, usajobs_monitor.runner, usajobs_monitor.fit, usajobs_monitor.tools\n"
                 "usajobs_monitor.cli.build_parser().parse_args(['fit', '1', '--preview'])\n")
         done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                               cwd=Path(__file__).resolve().parent.parent)
         self.assertEqual(done.returncode, 0, done.stderr)
+
+
+class PackagingTests(unittest.TestCase):
+    def test_ai_extra_is_the_anthropic_and_pdf_extras(self):
+        import tomllib
+        pyproject = Path(__file__).resolve().parent.parent / "pyproject.toml"
+        project = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]
+        extras = project["optional-dependencies"]
+        # A CLI or local provider with a PDF resume installs [pdf] alone, so its packages live there.
+        self.assertEqual(extras["ai"], [f"{project['name']}[anthropic,pdf]"])
+        self.assertTrue(extras["anthropic"][0].startswith("anthropic>="))
+        self.assertTrue(extras["pdf"][0].startswith("pdfminer.six>="))
 
 
 if __name__ == "__main__":

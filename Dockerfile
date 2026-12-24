@@ -1,4 +1,4 @@
-# usajobs-monitor in a container. See "Docker" in the README.
+# usajobs-monitor in a container. Setup: docs/DOCKER.md.
 #
 #   docker build -t usajobs-monitor .
 #   docker run --rm -it -v ./data:/data usajobs-monitor init --profile me

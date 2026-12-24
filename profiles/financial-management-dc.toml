@@ -82,3 +82,4 @@ additional_hiring_paths = []
 
 [report]
 title = "USAJOBS Financial Management Monitor"
+formats = ["docx", "xlsx"]   # Word briefing and Excel tracker; also "html" (browser digest) and "csv"

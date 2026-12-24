@@ -16,9 +16,9 @@ Every key, its default and what it does is listed in the [config reference](CONF
 | `[target]` | Optional. The GS grade you're after and your OPM locality pay area. The tool turns them into the dollar pay floors for you. |
 | `[filters]` | Pay rules, the watch list, near-miss floors, and the exclusions. Dollar floors set here override `[target]`. |
 | `[eligibility]` | The hiring paths you qualify for: an applicant-type preset, or the details yourself (competitive or excepted service, competitive status, an interchange agreement, and extra USAJOBS hiring paths such as `vet` or `mspouse`). |
-| `[report]` | The title on your reports and which formats to write (HTML, CSV, Word, Excel). |
+| `[report]` | The title on your reports and which formats to write (HTML, CSV, Word, Excel, a calendar file). |
 | `[scoring]` | Optional ranking weights. Leave it out to use the defaults. |
-| `[delivery]` | Optional. Email, Discord, Slack or ntfy channels for the results (see step 6). |
+| `[delivery]` | Optional. Email, Discord, Slack, ntfy or webhook channels for the results (see step 6). |
 
 Here is the part of the sample most people change first:
 
@@ -52,6 +52,7 @@ How the main settings work together:
 | `search_only_keywords` | Searched to widen the net, but not counted as relevance, because many phrases show up in application boilerplate. |
 | `role_title_terms`, `target_job_series` | A job needs at least one *target role signal* (a title term, a target series, or a target keyword) or it's a hard no. |
 | `target_agencies` | Ranks those agencies higher. It doesn't filter anything out. |
+| `search_by_series`, `search_by_agency` | Off by default. Also search by your target series and by USAJOBS agency codes (`target_agency_codes`), so a posting whose text misses every keyword is still fetched. Each adds one search per location; see [Searching by job series and agency](CONFIG_REFERENCE.md#searching-by-job-series-and-agency). |
 | `target.grade`, `target.locality` | Sets the pay floors below from OPM's pay table for that grade and area (see [Pay floors from a GS grade](#pay-floors-from-a-gs-grade)). |
 | `salary_upper_must_exceed` | A match's posted top salary must be above this. Set it yourself to override the target. |
 | `watch_list` | Pay plans and grades you still want to see when pay is the only failing check, for example GS/GG-15. |
@@ -59,6 +60,7 @@ How the main settings work together:
 | `mismatch_terms`, `mismatch_job_series` | Wrong occupation. Terms match whole words in the title only, so boilerplate like "from doctors to nurses" doesn't exclude a budget job. |
 | `excluded_job_series` | Dropped only when every series on the posting is in this list, so postings that also hire under one of your series still come through. |
 | `exclude_senior_executive`, `excluded_pay_plans` | Drop SES and equivalent roles, plus any agency-specific executive pay plans you add. |
+| `require_telework`, `require_remote`, `exclude_clearances`, `max_travel`, `supervisory` | Optional work-arrangement filters, off by default. A posting that doesn't say is kept. See the [config reference](CONFIG_REFERENCE.md#filters). |
 
 **Tip:** run once, then read the near misses and the reason each one failed. They show you what each setting is filtering out, which is the fastest way to tune it.
 
@@ -122,7 +124,7 @@ One install can run several searches, for example one for you and one for a spou
 | macOS, Linux | `~/.config/usajobs-monitor/profiles` (or `$XDG_CONFIG_HOME/usajobs-monitor/profiles`) |
 | Windows | `%APPDATA%\usajobs-monitor\profiles` |
 
-Set `USAJOBS_MONITOR_HOME` to use another folder. Then:
+To keep profiles somewhere else, set `USAJOBS_MONITOR_HOME` to a folder: profiles then live in its `profiles` subfolder (`$USAJOBS_MONITOR_HOME/profiles`), not in the folder itself. The Docker image sets it to `/data`. Then:
 
 ```bash
 usajobs-monitor init --profile alex           # writes profiles/alex.toml, reports go to profiles/alex/reports
@@ -132,4 +134,4 @@ usajobs-monitor run --profile sam             # run one
 usajobs-monitor run --all                     # run every profile, one after another
 ```
 
-Every command takes `--profile NAME` or `--config PATH`. With neither, it uses `./usajobs-monitor.toml`, or your only profile if you have just one. `run --all` refuses to start if two profiles share a reports folder.
+Every command takes `--profile NAME` or `--config PATH`. With neither, it uses `./usajobs-monitor.toml`, or your only profile if you have just one. `run --all` skips a profile with a config problem, and two profiles that share a reports folder, and says why on standard error; the other profiles still run, and it exits non-zero, naming the profiles that didn't finish cleanly.

@@ -69,6 +69,12 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(request.get_header("User-agent"), "e@example.com")
         self.assertNotIn("Remuneration", request.full_url)
 
+    def test_date_posted_zero_is_sent(self):
+        # 0 is a valid DatePosted, not an empty value to leave out.
+        with mock.patch.object(api, "urlopen", return_value=ok()) as urlopen:
+            api.fetch_usajobs({"Keyword": "budget", "DatePosted": 0}, "e@example.com", "key")
+        self.assertIn("DatePosted=0", urlopen.call_args.args[0].full_url)
+
 
 class NoRedirectTests(unittest.TestCase):
     def test_redirect_is_an_error_and_the_key_never_follows(self):
@@ -111,6 +117,60 @@ class NoRedirectTests(unittest.TestCase):
             self.assertEqual(api.urlopen("request", 1), "opened")
             self.assertEqual(delivery._open("request", 1), "opened")
         self.assertEqual(opened.call_count, 2)
+
+
+class DisplayTextTests(unittest.TestCase):
+    def test_descriptor_decodes_entities_in_names_only(self):
+        item = {"MatchedObjectDescriptor": {"PositionTitle": "Management &amp; Program Analyst",
+                                            "OrganizationName": "Office of Budget &amp;amp; Finance",
+                                            "DepartmentName": "Department of Examples",
+                                            "QualificationSummary": "Keep &amp; as sent"}}
+        job = api.descriptor(item)
+        self.assertEqual(job["PositionTitle"], "Management & Program Analyst")
+        self.assertEqual(job["OrganizationName"], "Office of Budget & Finance")
+        self.assertEqual(job["QualificationSummary"], "Keep &amp; as sent")
+        self.assertEqual(api.descriptor({}), {})
+
+    def test_plain_text_leaves_plain_ampersands_and_lookalikes(self):
+        from usajobs_monitor.jobs import plain_text
+        for text in ("Budget & Finance", "R&D Program Analyst", "Budget &regulatory", "S&B", "AT&T", ""):
+            self.assertEqual(plain_text(text), text)
+        self.assertEqual(plain_text("Analyst &lt;GS-13&gt; &#38; &#x26; &quot;Lead&quot;"),
+                         'Analyst <GS-13> & & "Lead"')
+        self.assertEqual(plain_text(None), "")
+
+
+class DedupeTests(unittest.TestCase):
+    CONFIG = {"credentials": {"email": "e", "api_key": "k"},
+              "search": {"target_role_keywords": ["a", "b"], "locations": ["Bethesda"]}}
+
+    @staticmethod
+    def page(*postings):
+        items = [{"MatchedObjectDescriptor": {"PositionID": announcement, "PositionTitle": "Budget Analyst",
+                                              **({"PositionURI": f"https://www.usajobs.gov/job/{control}"}
+                                                 if control else {})}}
+                 for announcement, control in postings]
+        return {"SearchResult": {"SearchResultCountAll": len(items), "SearchResultItems": items}}
+
+    def search(self, *pages):
+        with mock.patch.object(api, "fetch_usajobs", side_effect=list(pages)):
+            jobs, _, _ = api.search_all_jobs(self.CONFIG)
+        return [(job["PositionID"], job.get("PositionURI", "").rpartition("/")[2]) for job in jobs]
+
+    def test_a_posting_found_by_two_searches_is_kept_once(self):
+        self.assertEqual(self.search(self.page(("A-1", "800000001"), ("A-2", "800000002")),
+                                     self.page(("A-2", "800000002"), ("A-3", "800000003"))),
+                         [("A-1", "800000001"), ("A-2", "800000002"), ("A-3", "800000003")])
+
+    def test_two_postings_that_share_an_announcement_number_are_both_kept(self):
+        # Announcement numbers are the agency's own, so two agencies can use the same one.
+        self.assertEqual(self.search(self.page(("26-01", "800000001"), ("26-01", "800000002")),
+                                     self.page(("26-01", "800000002"))),
+                         [("26-01", "800000001"), ("26-01", "800000002")])
+
+    def test_without_a_link_the_announcement_number_still_tells_postings_apart(self):
+        self.assertEqual(self.search(self.page(("A-1", ""), ("A-2", "")), self.page(("A-2", ""), ("A-1", ""))),
+                         [("A-1", ""), ("A-2", "")])
 
 
 if __name__ == "__main__":
