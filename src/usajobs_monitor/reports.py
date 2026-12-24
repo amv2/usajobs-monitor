@@ -131,10 +131,11 @@ def active_filters_text(config: dict[str, Any], decisions_name: str) -> list[str
     if own_agency.get("min_grade"):
         name = config["profile"].get("current_agency")
         line += (f" At your agency{f' ({name})' if name else ''}, GS and GG postings from grade "
-                 f"{own_agency['min_grade']} up are shown there whatever they pay")
+                 f"{own_agency['min_grade']} up are on it whatever they pay")
         series = own_agency.get("job_series")
         if series:
-            line += (f", and job series {_series_list(series)} also count as relevant" if len(series) > 1
+            line += (f", and job series {_series_list(series[:-1])} and {series[-1]} also count as relevant"
+                     if len(series) > 1
                      else f", and job series {series[0]} also counts as relevant")
         line += "."
     lines.append(line)

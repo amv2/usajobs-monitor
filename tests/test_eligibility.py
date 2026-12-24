@@ -143,6 +143,15 @@ class EligibilityTests(unittest.TestCase):
                 self.assertIsNone(reason)
                 self.assertIn("explicitly permits OPM interchange", basis)
 
+    def test_invitation_does_not_open_another_agencys_internal_posting(self):
+        wording = "Employees eligible under an OPM approved interchange agreement, block 34 may contain a 1 or 2."
+        for paths in (["fed-internal-search"], ["fed-internal-search", "fed-transition"]):
+            with self.subTest(paths=paths):
+                basis, reason = self.screen(self.job(paths, RequiredDocuments=wording))
+                self.assertFalse(basis)
+                self.assertTrue(reason)
+        self.assertTrue(self.screen(self.job(["fed-internal-search", "fed-competitive"], RequiredDocuments=wording))[0])
+
     def test_missing_documents_warning_is_not_a_denial(self):
         basis, reason = self.screen(self.job(["fed-competitive"], RequiredDocuments=(
             "Interchange agreement applicants who do not submit an SF-50 will not be considered.")))

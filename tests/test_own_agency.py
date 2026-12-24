@@ -101,7 +101,7 @@ class WordingTests(unittest.TestCase):
         self.assertIn("At your agency (Example Agency), GS and GG postings from grade 14 up", text)
         self.assertIn("job series 0301 also counts as relevant", text)
         both = config(current_agency={"min_grade": 14, "job_series": ["0301", "0343"]})
-        self.assertIn("job series 0301, 0343 also count as relevant",
+        self.assertIn("job series 0301 and 0343 also count as relevant",
                       "\n".join(active_filters_text(both, "job_decisions.csv")))
         self.assertNotIn("from grade", "\n".join(active_filters_text(config(), "job_decisions.csv")))
 

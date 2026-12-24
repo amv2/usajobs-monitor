@@ -243,7 +243,8 @@ def eligibility_screen(job: dict[str, Any], config: dict[str, Any]) -> tuple[str
         return "Competitive status confirmed in applicant profile", None
 
     interchange_agency = str(profile.get("interchange_agency") or "").strip()
-    if interchange_agency:
+    # Boilerplate about interchange agreements doesn't open another agency's internal posting.
+    if interchange_agency and not is_internal_other_agency(job, current_agency_terms(config)):
         # Restrict affirmative evidence to applicant instructions. Do not match
         # a generic mention, an outgoing-transfer statement, or a denial.
         interchange_basis = ""
