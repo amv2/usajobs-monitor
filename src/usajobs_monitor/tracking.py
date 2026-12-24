@@ -15,7 +15,7 @@ from .jobs import (GS_SCALE_PAY_PLANS, close_date, grade_numbers, job_id, job_pa
                    salary_upper)
 from .reasons import Code, code_of, is_hard_no
 from .reposts import EARLIER_POSTINGS, Link, earlier_postings, links_text, posting_facts, same_job_links
-from .review import VERIFY_ELIGIBILITY_FLAG, ReviewResult, needs_eligibility_check
+from .review import VERIFY_ELIGIBILITY_FLAG, ReviewResult, needs_eligibility_check, own_agency_rule
 
 HISTORY_NAME = "usajobs_job_history.json"
 # Every decision status, in the order ``decide`` counts and names them. Add a status here,
@@ -71,22 +71,28 @@ def clears_near_miss_floor(job: dict[str, Any], pay_floor: float, min_gs_grade: 
 
 
 def watch_list_label(config: dict[str, Any]) -> str:
-    """'GS/GG-15 watch list' from filters.watch_list, or a plain 'Watch list'."""
-    watch = (config.get("filters") or {}).get("watch_list") or {}
+    """'GS/GG-15 watch list' from filters.watch_list, 'GS/GG-15 and your-agency watch list' with
+    filters.current_agency too, or a plain 'Watch list'."""
+    filters = config.get("filters") or {}
+    watch = filters.get("watch_list") or {}
     plans = [str(p).upper() for p in watch.get("pay_plans", [])]
     grades = [str(g).strip() for g in watch.get("grades", [])]
+    own_agency = bool((filters.get("current_agency") or {}).get("min_grade"))
     if plans and grades:
-        return f"{'/'.join(plans)}-{'/'.join(grades)} watch list"
-    return "Watch list"
+        return f"{'/'.join(plans)}-{'/'.join(grades)}{' and your-agency' if own_agency else ''} watch list"
+    return "Your-agency watch list" if own_agency else "Watch list"
 
 
 def is_watch_candidate(result: ReviewResult, config: dict[str, Any]) -> bool:
-    """Relevant postings at a watch-list pay plan and grade that failed only the salary rule."""
+    """Relevant postings that failed only the salary rule and are at a watch-list pay plan and
+    grade, or at your own agency from ``filters.current_agency.min_grade`` up."""
     watch = config["filters"].get("watch_list") or {}
     pay_plans = {str(plan).upper() for plan in watch.get("pay_plans", [])}
     grades = {int(grade) for grade in watch.get("grades", [])}
     if result.kept or len(result.reasons) != 1 or code_of(result.reasons[0]) is not Code.SALARY:
         return False
+    if own_agency_rule(result.job, config):
+        return True
     if not pay_plans & {plan.upper() for plan in job_pay_plans(result.job)}:
         return False
     numbers = grade_numbers(result.job)
@@ -470,6 +476,12 @@ class RunView:
 
 # Lists whose postings are reported dropped when they leave the results.
 REPORTED_LISTS = ("match", "watch", "near_miss")
+
+
+def was_listed(entry: Mapping[str, Any]) -> bool:
+    """Whether a history entry was ever on one of your lists, or hidden by a decision. An entry
+    from before 0.5.4 has no ``listed`` value, so only the list of its last run tells."""
+    return bool(entry.get("listed")) or entry.get("list") in (*REPORTED_LISTS, "hidden")
 # Lists that keep their CLOSING SOON alert once a posting is older than the search window,
 # along with postings you marked watching.
 CLOSING_HISTORY_LISTS = ("match", "watch")
@@ -579,7 +591,8 @@ def build_view(results: list[ReviewResult], config: dict[str, Any], history: dic
     for r in results:
         number = job_id(r.job)
         tags = []
-        if not baseline and number not in previous:
+        if not baseline and (number not in previous
+                             or (number in lists and not was_listed(previous[number]))):
             tags.append("NEW")
         if needs_eligibility_check(r):
             tags.append(VERIFY_ELIGIBILITY_FLAG)
@@ -627,11 +640,15 @@ def build_view(results: list[ReviewResult], config: dict[str, Any], history: dic
             jobs[number] = entry
     for r in results:
         number = job_id(r.job)
+        earlier = previous.get(number, {})
+        listed = number in hidden_ids or number in lists or was_listed(earlier)
         jobs[number] = {
-            "first_seen": previous.get(number, {}).get("first_seen", today.isoformat()),
+            "first_seen": earlier.get("first_seen", today.isoformat()),
             "last_seen": today.isoformat(),
             "last_seen_run": run_marker,
             "list": "hidden" if number in hidden_ids else lists.get(number, "excluded"),
+            # Whether any run has shown it to you, so it is NEW only the first time.
+            "listed": listed,
             "title": str(r.job.get("PositionTitle", "")),
             "agency": str(r.job.get("OrganizationName", "")),
             "close_date": str(r.job.get("ApplicationCloseDate", "")),

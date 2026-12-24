@@ -171,24 +171,48 @@ def applicant_label(config: dict[str, Any]) -> str:
     return f"{agency} {service_text} profile" if agency else f"{service_text} profile"
 
 
-# A special-authorities badge is weak evidence of an interchange route, so these
-# matches carry a VERIFY ELIGIBILITY flag instead of reading as a confirmed fit.
+# Weak evidence of an interchange route: a special-authorities badge, or a posting open to
+# competitive-service employees that says nothing about interchange agreements. OPM's agreement
+# makes you eligible to be considered, but each agency decides whom it accepts, so these matches
+# carry a VERIFY ELIGIBILITY flag instead of reading as a confirmed fit.
 SPECIAL_AUTHORITIES_BASIS = "Special authorities advertised"
+COMPETITIVE_SERVICE_BASIS = "Open to competitive-service federal employees"
 VERIFY_ELIGIBILITY_FLAG = "VERIFY ELIGIBILITY"
 
 
+def own_agency_rule(job: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+    """``filters.current_agency`` when it covers this posting: a GS-scale job at your current
+    agency (``profile.current_agency_terms``) whose top grade reaches ``min_grade``. Else ``{}``."""
+    rule = config["filters"].get("current_agency") or {}
+    min_grade = rule.get("min_grade")
+    if not min_grade or not {plan.upper() for plan in job_pay_plans(job)} & GS_SCALE_PAY_PLANS:
+        return {}
+    numbers = grade_numbers(job)
+    if not numbers or max(numbers) < int(min_grade) or not current_agency_hit(job, current_agency_terms(config)):
+        return {}
+    return rule
+
+
 def needs_eligibility_check(result: "ReviewResult") -> bool:
-    return result.eligibility_basis.startswith(SPECIAL_AUTHORITIES_BASIS)
+    return result.eligibility_basis.startswith((SPECIAL_AUTHORITIES_BASIS, COMPETITIVE_SERVICE_BASIS))
 
 
 INTERCHANGE_DENIAL = re.compile(
     r"interchange.{0,100}\b(?:not accepted|not eligible|not considered|ineligible|excluded)\b"
     r"|(?:do not|does not|will not|cannot) (?:accept|consider).{0,80}interchange"
+    r"|interchange(?: agreement)? (?:candidates|applicants|eligibles|employees|applications)\b"
+    r"(?:(?!\b(?:who|if|unless|without)\b).){0,60}\bnot (?:be )?(?:accepted|considered|eligible|apply)\b"
+    r"|interchange agreements?\b.{0,20}\b(?:may not|cannot|can not) apply\b"
 )
 INTERCHANGE_INVITATIONS = (
     r"if you are in the excepted service,? your current agency must have an interchange agreement with opm",
     r"(?:applicants|employees|candidates|individuals) (?:eligible|covered) under (?:an? |the )?(?:opm )?interchange agreements? (?:may apply|may be considered|are eligible)",
+    r"\bapplying (?:with|under|through|based on|on the basis of) (?:an? |the )?(?:opm )?interchange agreement",
+    r"\binterchange agreements? with other merit systems eligibles?\b",
+    r"\bor (?:is |are )?covered by (?:an? |the )?(?:opm )?interchange agreement",
 )
+# A posting that wants to see competitive status on the SF-50, which an interchange candidate's doesn't show.
+STATUS_PROOF = re.compile(r"\bblock 34\b|\b(?:show|prov|indicat|document|verif)\w*\b.{0,80}\bcompetitive (?:service )?(?:status|eligibility)\b")
 
 
 def eligibility_screen(job: dict[str, Any], config: dict[str, Any]) -> tuple[str, Reason | None]:
@@ -197,7 +221,9 @@ def eligibility_screen(job: dict[str, Any], config: dict[str, Any]) -> tuple[str
     A badge alone is not proof of individual eligibility. In particular, an
     excepted-service employee does not automatically have competitive status.
     Explicit announcement instructions may establish interchange consideration
-    even when the special-authorities badge is absent (e.g. SEC 884631100).
+    even when the special-authorities badge is absent (e.g. SEC 884631100). A
+    competitive-service posting that doesn't mention interchange stays open to
+    check, since the agreement doesn't depend on the posting naming it.
     """
     profile = config.get("eligibility", {})
     if not profile:
@@ -218,11 +244,14 @@ def eligibility_screen(job: dict[str, Any], config: dict[str, Any]) -> tuple[str
         # a generic mention, an outgoing-transfer statement, or a denial.
         interchange_basis = ""
         interchange_denied = False
+        wants_status = False
         for field in ("WhoMayApply", "ClarificationFromAgency", "RequiredDocuments", "HowToApply", "OtherInformation"):
             instruction = re.sub(r"\s+", " ", as_text(details(job).get(field))).casefold()
             for statement in re.split(r"(?<=[.!?;])\s+", instruction):
                 if INTERCHANGE_DENIAL.search(statement):
                     interchange_denied = True
+                if STATUS_PROOF.search(statement):
+                    wants_status = True
                 if re.search(r"\b(?:not|no|cannot|ineligible|excluded)\b", statement):
                     continue
                 if any(re.search(pattern, statement) for pattern in INTERCHANGE_INVITATIONS):
@@ -234,6 +263,11 @@ def eligibility_screen(job: dict[str, Any], config: dict[str, Any]) -> tuple[str
             return (f"{SPECIAL_AUTHORITIES_BASIS}; potential {interchange_agency} interchange route. The badge also "
                     "covers Schedule A, VRA and other authorities, so confirm the announcement accepts interchange "
                     "candidates and check SF-50 requirements"), None
+        if "fed-competitive" in paths and not interchange_denied:
+            asks = "asks for proof of competitive status and " if wants_status else ""
+            return (f"{COMPETITIVE_SERVICE_BASIS}; potential {interchange_agency} interchange route. The posting "
+                    f"{asks}doesn't say whether it accepts interchange candidates, so ask its HR contact "
+                    "before applying"), None
 
     other_paths = paths & text_values(profile.get("additional_hiring_paths"))
     if other_paths:
@@ -458,6 +492,8 @@ def review_job(job: dict[str, Any], config: dict[str, Any]) -> ReviewResult:
     target_series = {str(code).strip() for code in search.get("target_job_series", [])}
     if target_series & set(job_series):
         parts.append(("target job series", weights["series"]))
+    elif {str(code).strip() for code in own_agency_rule(job, config).get("job_series", [])} & set(job_series):
+        parts.append(("job series you follow at your agency", weights["series"]))
     # A target agency raises the score but is not a role signal on its own;
     # otherwise any IT or facilities posting at a target agency would match.
     if sum(points for _, points in parts) == 0:

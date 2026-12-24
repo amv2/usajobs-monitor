@@ -92,12 +92,30 @@ class EligibilityTests(unittest.TestCase):
     def test_missing_employer_is_not_known_other_agency(self):
         self.assertFalse(self.excluded(self.job(["fed-internal-search"], "")))
 
-    def test_competitive_service_alone_is_not_interchange_eligibility(self):
-        basis, reason = self.screen(self.job(["fed-competitive", "fed-transition"]))
+    def test_competitive_service_posting_is_kept_to_verify(self):
+        # The agreement doesn't depend on the posting naming it, but the agency decides whom it accepts.
+        for wording in ["", "Learn about interchange agreements."]:
+            with self.subTest(wording=wording):
+                basis, reason = self.screen(self.job(["fed-competitive", "fed-transition"], RequiredDocuments=wording))
+                self.assertIsNone(reason)
+                self.assertIn("potential Example Regulatory Commission interchange route", basis)
+                self.assertIn("ask its HR contact", basis)
+                self.assertNotIn("proof of competitive status", basis)
+
+    def test_competitive_service_posting_that_wants_status_proof_says_so(self):
+        for wording in ["Your SF-50 must show competitive status (block 34 is 1).",
+                        "Submit an SF-50 documenting your competitive service status."]:
+            with self.subTest(wording=wording):
+                basis, reason = self.screen(self.job(["fed-competitive"], RequiredDocuments=wording))
+                self.assertIsNone(reason)
+                self.assertIn("asks for proof of competitive status", basis)
+
+    def test_competitive_service_without_an_agreement_is_not_eligible(self):
+        basis, reason = self.screen(self.job(["fed-competitive", "fed-transition"]), interchange_agency="")
         self.assertFalse(basis)
         self.assertIn("no supported hiring route", reason)
         self.assertIs(reason.code, Code.NO_HIRING_ROUTE)
-        self.assertIn("Example Regulatory Commission excepted-service profile", reason)
+        self.assertIn("excepted-service profile", reason)
 
     def test_dla_mixed_paths_do_not_establish_personal_eligibility(self):
         basis, reason = self.screen(self.job(["fed-internal-search", "fed-transition", "vet", "mspouse", "disability"], "Defense Logistics Agency"))
@@ -112,8 +130,25 @@ class EligibilityTests(unittest.TestCase):
         self.assertIn("RequiredDocuments", basis)
         self.assertFalse(reason)
 
-    def test_generic_interchange_mention_is_not_acceptance(self):
-        for wording in ["Learn about interchange agreements.", "Interchange candidates are not eligible.",
+    def test_more_interchange_invitations(self):
+        for wording in ["If you are applying under an interchange agreement, submit your SF-50.",
+                        "Applying with an OPM interchange agreement: provide proof of eligibility.",
+                        "Interchange Agreement with Other Merit Systems Eligible: submit an SF-50.",
+                        "Open to current federal employees with status or covered by an interchange agreement."]:
+            with self.subTest(wording=wording):
+                basis, reason = self.screen(self.job(["fed-competitive"], RequiredDocuments=wording))
+                self.assertIsNone(reason)
+                self.assertIn("explicitly permits OPM interchange", basis)
+
+    def test_missing_documents_warning_is_not_a_denial(self):
+        basis, reason = self.screen(self.job(["fed-competitive"], RequiredDocuments=(
+            "Interchange agreement applicants who do not submit an SF-50 will not be considered.")))
+        self.assertIsNone(reason)
+        self.assertTrue(basis)
+
+    def test_interchange_denial_is_not_eligible(self):
+        for wording in ["Interchange candidates are not eligible.",
+                        "Interchange agreement applicants will not be considered.",
                         "Candidates eligible under an interchange agreement may not apply."]:
             with self.subTest(wording=wording):
                 basis, reason = self.screen(self.job(["fed-competitive"], RequiredDocuments=wording))

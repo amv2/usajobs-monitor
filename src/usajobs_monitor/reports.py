@@ -126,6 +126,13 @@ def active_filters_text(config: dict[str, Any], decisions_name: str) -> list[str
     watch = watch_list_label(config)
     if watch != "Watch list":
         line += f" Postings that fail only this rule are shown on the {watch}."
+    own_agency = filters.get("current_agency") or {}
+    if own_agency.get("min_grade"):
+        name = config["profile"].get("current_agency") or "your current agency"
+        line += f" At {name}, that covers GS-scale postings from grade {own_agency['min_grade']} up"
+        if own_agency.get("job_series"):
+            line += f", and job series {_series_list(own_agency['job_series'])} count as relevant"
+        line += "."
     lines.append(line)
 
     routes = ["open to the public"]
@@ -136,7 +143,8 @@ def active_filters_text(config: dict[str, Any], decisions_name: str) -> list[str
     if eligibility.get("has_competitive_status"):
         routes.append("competitive status")
     if eligibility.get("interchange_agency"):
-        routes.append(f"OPM interchange via {eligibility['interchange_agency']} (explicit instructions or special authorities)")
+        routes.append(f"OPM interchange via {eligibility['interchange_agency']} (postings that "
+                      "invite it, and special-authorities or competitive-service postings to verify)")
     extra = eligibility.get("additional_hiring_paths") or []
     if extra:
         routes.append("additional hiring paths: " + ", ".join(extra))
