@@ -6,7 +6,7 @@
 #
 # The base image is pinned by digest; Dependabot proposes updates.
 # Build with optional extras, e.g. --build-arg EXTRAS=mcp or EXTRAS=ai,mcp.
-FROM python:3.15-slim@sha256:94d3426f1def7db4a106a232ac121bfd975393e5dfd40a619b955fae45fe7913
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 
 ARG EXTRAS=""
 
